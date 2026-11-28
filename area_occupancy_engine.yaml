@@ -1,0 +1,3996 @@
+blueprint:
+  name: Area Occupancy Engine
+  description: 'The front desk of the occupancy system for one area (P) with up to
+    four transitions: exit transitions and child transitions. It reads each transition''s
+    G and X, the area''s M sensors, W-only sensors, switches, voice and Alexa, and
+    writes only the board: the occupancy helper, the confidence level (through the
+    rank guard script), the transition story, In the child, P EMPTY (the stepped-into-the-child
+    mark), the pause in the Visit snapshot, Human entry, Sleepytime (E13 and the night
+    watch), its timers and, at checkout and move-in, the area''s automation helpers.
+    It calls no light, switch, satellite or display action: the lighting and satellite
+    hangers read the board and its events.
+
+    Revision 45 (2026-11-23, card NS-226, N1 and D-PRN-286): each transition tells
+    its own story, read from its sequence and closing state with each sensor''s own
+    expiry; P decides when quiet; one watch per held answer; the courtesy call is
+    the only prompt; the child transition''s OUT OF THE CHILD story ends the pause
+    with the flag it rested on.
+
+    Revision 46 (2026-11-28, card NS-229, D-PROC-149): house details out of the
+    public file (generic examples, an empty Sensor expiries default; each instance
+    lists its own); no change in behaviour.
+
+    Revision history (revisions 1 to 46, newest first): Area_Occupancy_Engine_CHANGELOG.md
+    in the Claude Occupancy Project folder (Dropbox).'
+  domain: automation
+  author: Dion (built by Claude)
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    area:
+      name: Area
+      icon: mdi:floor-plan
+      input:
+        area_key:
+          name: Area key
+          description: Short key for this area, for example master_bedroom. Sent in
+            every engine event and matched on every incoming event.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        log_name:
+          name: Log name
+          description: Name shown on every logbook line this instance writes.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        house_mode:
+          name: House mode
+          description: 'The input_select that holds the house mode: E13''s light-at-night
+            and protected modes, and the night watch''s hold modes.'
+          selector:
+            entity:
+              domain:
+              - input_select
+              multiple: false
+              reorder: false
+    sleepytime_settings:
+      name: Sleepytime (rev 35)
+      icon: mdi:sleep
+      collapsed: true
+      input:
+        sleep_from_light:
+          name: Sleepytime from the area's light
+          description: 'E13 (D-PRN-176). On: in a light-at-night mode, a Sleepytime
+            light turned off with no Home Assistant cause (Alexa, the vendor app,
+            a switch reporting its own change), or an outer OFF press, turns Sleepytime
+            on, while the area is registered or a transition is being read; turned
+            on the same way, Sleepytime off. When a protected mode begins, a registered
+            area with every Sleepytime light off goes into Sleepytime. Needs the Sleepytime
+            helper.'
+          default: false
+          selector:
+            boolean: {}
+        sleepytime_lights:
+          name: Sleepytime lights
+          description: The area lights E13 watches (usually the same lights as the
+            lighting hanger's area lights).
+          default: []
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: true
+              reorder: false
+        light_night_modes:
+          name: Light-at-night modes
+          description: House modes in which E13's act side counts.
+          default:
+          - Weekday Night
+          - Weekend Night
+          - Weekday Late
+          - Weekend Late
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+              - Weekday Night
+              - Weekend Night
+              - Weekday Late
+              - Weekend Late
+              sort: false
+        protected_modes:
+          name: Protected modes
+          description: 'E13 only (D-PRN-176; rev 43 NS-218 part 2). The modes whose
+            start E13''s state side reads: a registered area with every Sleepytime
+            light off goes into Sleepytime when one of them begins. It no longer holds
+            the Sleepytime countdown (E14): that is the input Modes that hold the
+            Sleepytime countdown.'
+          default:
+          - Weekday Late
+          - Weekend Late
+          - Weekday Early
+          - Weekend Early
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+              - Weekday Late
+              - Weekend Late
+              - Weekday Early
+              - Weekend Early
+              sort: false
+        watch_night_min:
+          name: The night watch (min, rev 44)
+          description: 'Part 4.2 (was the Sleepytime countdown, D-PRN-175). With Sleepytime
+            on, P left by an exit and no child flag: P''s watch runs at this limit,
+            waits during the Modes that hold the night watch, then the courtesy call
+            (dark); unanswered = Sleepytime off, checkout, then the Front desk wake
+            actions.'
+          default: 10
+          selector:
+            number:
+              min: 1.0
+              max: 600.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        countdown_hold_modes:
+          name: Modes that hold the Sleepytime countdown
+          description: Part 4.2 (D-MSTR-145). While the house mode is one of these
+            the night watch waits (its timer is paused) and runs on when they end.
+            For areas whose occupants leave the area for the bathroom at night; empty
+            for an en-suite area.
+          default:
+          - Weekday Late
+          - Weekend Late
+          - Weekday Early
+          - Weekend Early
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+              - Weekday Late
+              - Weekend Late
+              - Weekday Early
+              - Weekend Early
+              sort: false
+        front_desk_wake_actions:
+          name: Front desk wake actions
+          description: 'E14 / E7 (rev 43, NS-218 part 2, D-PRN-253). Run after the
+            checkout when the front desk''s courtesy call (Sleepytime kept on through
+            the call) goes unanswered: Sleepytime is turned off, the area is checked
+            out, then these actions run, so they see the area empty (for example the
+            wake-up lights or the morning routine). Empty = nothing runs.'
+          default: []
+          selector:
+            action: {}
+        voice_log_entity:
+          name: Voice request log (optional)
+          description: An entity whose last request (attribute last_called_summary,
+            else its state) is written into E13's log line. It never triggers anything.
+          default: ''
+          selector:
+            entity:
+              multiple: false
+              reorder: false
+    tuning:
+      name: Tuning numbers
+      icon: mdi:tune
+      collapsed: true
+      input:
+        w_s:
+          name: Question window W (s)
+          description: Part 3.1. W opens after every story's read at that story's
+            transition and lasts this long; in W a P witness decides only an UNCLEAR
+            story. P decides when no story in P has an open window or W.
+          default: 60
+          selector:
+            number:
+              min: 5.0
+              max: 900.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        courtesy_s:
+          name: Courtesy call (s)
+          default: 30
+          selector:
+            number:
+              min: 5.0
+              max: 600.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        wait_see_s:
+          name: Wait and see window (s, rev 44)
+          description: Parts 1.2 and 1.3 (the D-PRN-197 floor). A G that turns on
+            again within this many seconds of the settle S (the last G turn-off of
+            the story) joins the same story and moves S. A story's window never closes
+            before S plus this, and a side sensor that turns on within it moves the
+            window end to S plus its own expiry plus the margin.
+          default: 10
+          selector:
+            number:
+              min: 0.0
+              max: 120.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        sensor_expiries:
+          name: Sensor expiries (s, rev 44)
+          description: 'Part 1.8 (D-PRN-275). Each sensor''s own reporting expiry,
+            one list for the area: entity id, then seconds. A side sensor (an M, or
+            the X of the transition) that fired as the walker passed and stops by
+            S plus its expiry plus the margin is the walker; one still reporting past
+            that, or starting again more than the after-the-walker lag after S, is
+            someone on its side. Learned from each sensor''s own history (JUDGMENT_v3,
+            confirmed on the second period, L-395). A sensor not listed uses the Default
+            expiry.'
+          default: {}
+          selector:
+            object:
+              multiple: false
+        default_expiry_s:
+          name: Default expiry (s, rev 44)
+          description: The expiry of a side sensor that is not in the Sensor expiries
+            list.
+          default: 5
+          selector:
+            number:
+              min: 0.0
+              max: 600.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        margin_s:
+          name: Margin (s, rev 44)
+          description: Part 1.3. Added to each sensor's own expiry (D-PRN-272,
+            D-MSTR-128).
+          default: 2
+          selector:
+            number:
+              min: 0.0
+              max: 60.0
+              step: 0.5
+              unit_of_measurement: s
+              mode: box
+        lookback_s:
+          name: Look-back (s, rev 44)
+          description: 'Part 1.3. A story''s window starts this many seconds before
+            its first G turn-on: a side sensor active in it decides where the walker
+            came from, and an outer press within it joins the story.'
+          default: 3
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 0.5
+              unit_of_measurement: s
+              mode: box
+        walker_lag_s:
+          name: After-the-walker lag (s, rev 44)
+          description: Part 1.6. A side sensor that starts more than this many seconds
+            after the settle S started after the walker left the G's field, so it
+            is someone on that side.
+          default: 1
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 0.5
+              unit_of_measurement: s
+              mode: box
+        rearm_merge_s:
+          name: Re-arm merge (s, rev 44)
+          description: Part 1.6. An off followed by an on of the same sensor within
+            this many seconds is one detection (the sensor re-arming), not a new one.
+          default: 0.5
+          selector:
+            number:
+              min: 0.0
+              max: 5.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        watch_low_min:
+          name: P's watch at Low (min, rev 44)
+          description: Part 4.2 (the Pet traffic short hold, now the Low level, day
+            and night). P registered at Low is kept this long after the last fresh
+            sign from P (a person's action or a Human only sensor; motion alone does
+            not refresh, D-PRN-273), then the courtesy call.
+          default: 5
+          selector:
+            number:
+              min: 1.0
+              max: 600.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        watch_medium_min:
+          name: P's watch at Medium (min, rev 44)
+          description: Part 4.2 (was Medium Quiet timer). P registered at Medium is
+            kept this long after the last fresh sign from P (a new report in P, a
+            story, an action or voice; a sensor held on does not refresh, D-PRN-277),
+            then the courtesy call.
+          default: 240
+          selector:
+            number:
+              min: 1.0
+              max: 1440.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    transition_1:
+      name: Transition 1
+      icon: mdi:door-open
+      collapsed: false
+      input:
+        t1_g:
+          name: T1 G sensors
+          description: Gateway sensors of this transition. Required.
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t1_x:
+          name: T1 X sensors
+          description: The beyond side of this transition (at a child transition,
+            the child side). Each X's expiry is in Sensor expiries.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t1_x_lead_s:
+          name: T1 X lead (s, rev 44)
+          description: Part 1.5 a. When P was already active and this transition's
+            X came on less than this many seconds before the first G, the walker came
+            from P (they entered the X's view on the way to the G).
+          default: 1.5
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        t1_type:
+          name: T1 type
+          default: normal
+          selector:
+            select:
+              options:
+              - normal
+              - child
+              multiple: false
+              custom_value: false
+              sort: false
+        t1_child_limit:
+          name: T1 child hold limit (min)
+          description: 'The child''s watch limit (Part 4.2): used only when the type
+            is child (the first child transition''s limit is the area''s).'
+          default: 120
+          selector:
+            number:
+              min: 1.0
+              max: 1440.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    transition_2:
+      name: Transition 2 (unused if no G)
+      icon: mdi:door-open
+      collapsed: true
+      input:
+        t2_g:
+          name: T2 G sensors
+          description: Gateway sensors of this transition.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t2_x:
+          name: T2 X sensors
+          description: The beyond side of this transition (at a child transition,
+            the child side). Each X's expiry is in Sensor expiries.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t2_x_lead_s:
+          name: T2 X lead (s, rev 44)
+          description: Part 1.5 a. When P was already active and this transition's
+            X came on less than this many seconds before the first G, the walker came
+            from P (they entered the X's view on the way to the G).
+          default: 1.5
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        t2_type:
+          name: T2 type
+          default: normal
+          selector:
+            select:
+              options:
+              - normal
+              - child
+              multiple: false
+              custom_value: false
+              sort: false
+        t2_child_limit:
+          name: T2 child hold limit (min)
+          description: 'The child''s watch limit (Part 4.2): used only when the type
+            is child (the first child transition''s limit is the area''s).'
+          default: 120
+          selector:
+            number:
+              min: 1.0
+              max: 1440.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    transition_3:
+      name: Transition 3 (unused if no G)
+      icon: mdi:door-open
+      collapsed: true
+      input:
+        t3_g:
+          name: T3 G sensors
+          description: Gateway sensors of this transition.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t3_x:
+          name: T3 X sensors
+          description: The beyond side of this transition (at a child transition,
+            the child side). Each X's expiry is in Sensor expiries.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t3_x_lead_s:
+          name: T3 X lead (s, rev 44)
+          description: Part 1.5 a. When P was already active and this transition's
+            X came on less than this many seconds before the first G, the walker came
+            from P (they entered the X's view on the way to the G).
+          default: 1.5
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        t3_type:
+          name: T3 type
+          default: normal
+          selector:
+            select:
+              options:
+              - normal
+              - child
+              multiple: false
+              custom_value: false
+              sort: false
+        t3_child_limit:
+          name: T3 child hold limit (min)
+          description: 'The child''s watch limit (Part 4.2): used only when the type
+            is child (the first child transition''s limit is the area''s).'
+          default: 120
+          selector:
+            number:
+              min: 1.0
+              max: 1440.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    transition_4:
+      name: Transition 4 (unused if no G)
+      icon: mdi:door-open
+      collapsed: true
+      input:
+        t4_g:
+          name: T4 G sensors
+          description: Gateway sensors of this transition.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t4_x:
+          name: T4 X sensors
+          description: The beyond side of this transition (at a child transition,
+            the child side). Each X's expiry is in Sensor expiries.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        t4_x_lead_s:
+          name: T4 X lead (s, rev 44)
+          description: Part 1.5 a. When P was already active and this transition's
+            X came on less than this many seconds before the first G, the walker came
+            from P (they entered the X's view on the way to the G).
+          default: 1.5
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        t4_type:
+          name: T4 type
+          default: normal
+          selector:
+            select:
+              options:
+              - normal
+              - child
+              multiple: false
+              custom_value: false
+              sort: false
+        t4_child_limit:
+          name: T4 child hold limit (min)
+          description: 'The child''s watch limit (Part 4.2): used only when the type
+            is child (the first child transition''s limit is the area''s).'
+          default: 120
+          selector:
+            number:
+              min: 1.0
+              max: 1440.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    sensors:
+      name: Sensors
+      icon: mdi:motion-sensor
+      input:
+        human_only_g:
+          name: Human only sensors at the entry G
+          description: 'A sensor you tag because its placement or proven hardware
+            makes it pet resistant; any role. A story whose G is tagged registers
+            Medium, any other G registers Low (2.1, D-PRN-273); a tagged G turning
+            on (either direction) turns Human entry on (2.2); a tagged M or W-only
+            M seeing someone is a Medium action (5.2) and ends the pause (3.5). For example a
+            P1 at the area''s own entry G (binary_sensor.hall_p1_motion).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        human_entry:
+          name: Human entry helper (rev 42, NS-210)
+          description: 'Optional input_boolean (for example input_boolean.master_bedroom_human_entry).
+            On the instant a Human only G turns on (either direction); off only at
+            a validated exit through that G''s transition, at checkout, at a take-back
+            after a look-in (a silent take-back, or one whose courtesy call is not
+            answered) (rev 44). It marks that the visit began with a person: an unregistered
+            P''s take-back then goes through the courtesy call (3.3 e, D-PRN-267).
+            Empty = off.'
+          default: ''
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        pause_lights:
+          name: Area lights for the pause (rev 42, NS-210)
+          description: 'The lights the pause saves and restores when the stepped-into-the-child
+            mark is set (the area lights the lighting hanger counts as the area''s
+            lights). The order matters: the saved pause refers to a light by its position
+            in this list. Needed only where a transition''s type is child and the
+            Visit snapshot helper is set; empty = no pause handling (the lighting
+            hanger darkens and relights by mode as in revision 41).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: true
+              reorder: false
+        lighting_last_set:
+          name: Lighting last set helper (rev 42, NS-210)
+          description: The area's Lighting last set input_datetime (the same helper
+            the lighting hanger writes after every light command). A pause counts
+            as a manual hand change when a light changed later than this time plus
+            the report margin. Empty = a hand change cannot be told, so the pause
+            is manual only for Lighting Automations off, a held outer press or the
+            manual dark.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_datetime
+              multiple: false
+              reorder: false
+        lighting_report_margin_s:
+          name: Report margin (s) (rev 42, NS-210)
+          description: A light change within this many seconds after Lighting last
+            set is the lighting hanger's own command reporting back, not a hand change
+            (the lighting hanger's Report margin).
+          default: 10
+          selector:
+            number:
+              min: 0.0
+              max: 120.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        m_sensors:
+          name: M sensors (internal)
+          description: 'The P side of every transition (Part 1.4): the area''s own
+            motion and presence sensors, the old E sensors included (there is no E
+            role, D-PRN-212). Each one''s expiry is in Sensor expiries.'
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        w_only_m:
+          name: W-only M sensors
+          description: 'Witness only (the FP2 bed zones and similar): never read by
+            a transition''s judge; a new turn-on in W is a P witness for an UNCLEAR
+            story (3.2), and they answer P''s courtesy call.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+    switches:
+      name: Switches and buttons
+      icon: mdi:light-switch
+      input:
+        inner_switch_triggers:
+          name: Inner switch triggers
+          description: 'Presses of switches or buttons fully inside the area. EVERY
+            trigger in this list MUST carry id: human_inner.'
+          default: []
+          selector:
+            trigger: {}
+        outer_switches:
+          name: Outer switches
+          description: Switches or dimmers near a transition. A physical press (no
+            parent context) joins the open story of an exit transition (ENDED IN P
+            = High; went beyond with an OFF = the manual dark); with no story it is
+            held for a G within the look-back and registers Low from None or Low (5.3,
+            D-PRN-274).
+          default: []
+          selector:
+            entity:
+              domain:
+              - light
+              - switch
+              multiple: true
+              reorder: false
+        outer_on_triggers:
+          name: Outer switch triggers (on)
+          description: 'Outer presses that arrive as events, the ON side; handled
+            like an Outer switches press (5.3). EVERY trigger in this list MUST carry
+            id: outer_on.'
+          default: []
+          selector:
+            trigger: {}
+        outer_off_triggers:
+          name: Outer switch triggers (off)
+          description: 'Outer presses that arrive as events, the OFF side (an Outer
+            switches entity turning off counts as an OFF press too); handled like
+            an Outer switches press (5.3). EVERY trigger in this list MUST carry id:
+            outer_off.'
+          default: []
+          selector:
+            trigger: {}
+        resume_auto_triggers:
+          name: Resume auto lighting triggers
+          description: 'rev 37 (NS-189): the physical event(s) that put this area
+            back on automatic lighting (for example a paddle triple tap up). A human-only
+            action (High, not a move-in); then Lighting Automations on and the lighting
+            hanger relights by mode (Sleepytime wins). Empty = none (an area whose
+            switch already turns Lighting Automations on, like the Master Picos''
+            middle hold, needs nothing here). EVERY trigger in this list MUST carry
+            id: resume_auto.'
+          default: []
+          selector:
+            trigger: {}
+        voice_satellites:
+          name: Voice satellites of this area (rev 40)
+          description: The Assist satellites of this area (for example assist_satellite.bedroom_tablet).
+            Their state changes are recorded (the context id) so that a light change
+            made by Home Assistant voice is recognised and not counted as an outer
+            press. Empty = every light change with no user and no parent counts as
+            an outer press, as in rev 39.
+          default: []
+          selector:
+            entity:
+              domain:
+              - assist_satellite
+              multiple: true
+              reorder: false
+    voice_alexa:
+      name: HA voice and Alexa (rev 41, NS-208)
+      icon: mdi:microphone-message
+      collapsed: true
+      input:
+        voice_settle_s:
+          name: Voice settle time (s)
+          description: 'How long a voice satellite of this area must stay idle after
+            responding before its run is judged (rev 41, NS-208). The engine never
+            waits inside a run: this is the trigger''s own ''for''. A run that never
+            reached responding gives nothing. Needs Voice satellites of this area
+            (Switches and buttons).'
+          default: 2
+          selector:
+            number:
+              min: 0.0
+              max: 60.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        voice_exclude:
+          name: Never counted as a voice change
+          description: 'Entities that are never read as something a voice command
+            changed (rev 41, NS-208), on top of the satellite''s own device entities
+            and everything this engine writes. Defaults per instance: the area''s
+            View Assist display sensor and the lighting hanger''s Lighting last set
+            helper (it is written after every light command, with the voice command''s
+            context nearby). Empty = none.'
+          default: []
+          selector:
+            entity:
+              multiple: true
+              reorder: false
+        voice_not_understood:
+          name: Not-understood replies
+          description: 'A reply (the Intent sensor''s state text) that equals one
+            of these, ignoring case and end punctuation, counts for nothing (rev 41,
+            NS-208, replay finding 1): the house AI''s fallback comes back as response_type
+            action_done, not error. Only used with Intent sensors set below.'
+          default:
+          - Sorry, I didn't catch that.
+          - Sorry, I couldn't understand that
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+              - Sorry, I didn't catch that.
+              - Sorry, I couldn't understand that
+              sort: false
+        voice_intent_sensors:
+          name: Intent sensors of the satellites (optional)
+          description: The Intent sensor of each satellite of this area (for example
+            sensor.bedroom_tablet_intent). Its state is the reply text and its
+            attribute response_type tells an error. A fresh response_type error counts
+            for nothing; a reply on the Not-understood list counts for nothing. Empty
+            = these two tests are skipped.
+          default: []
+          selector:
+            entity:
+              domain:
+              - sensor
+              multiple: true
+              reorder: false
+        voice_stt_sensors:
+          name: STT sensors of the satellites (optional)
+          description: The speech-to-text sensor of each satellite of this area (for
+            example sensor.bedroom_tablet_stt). Its state is the transcript.
+            An empty transcript, or one on the Transcript blocklist (ignoring case
+            and end punctuation), counts for nothing. Empty = this test is skipped.
+          default: []
+          selector:
+            entity:
+              domain:
+              - sensor
+              multiple: true
+              reorder: false
+        voice_blocklist:
+          name: Transcript blocklist (input_text)
+          description: An input_text holding the transcripts that are speech hallucinations,
+            separated by commas (default input_text.occupancy_voice_hallucination_blocklist,
+            the list the voice failsafe already uses). A transcript on it counts for
+            nothing. Empty or a missing entity = no blocklist.
+          default: input_text.occupancy_voice_hallucination_blocklist
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        alexa_echos:
+          name: Alexa Echos of this area (optional)
+          description: 'The Echo media players of this area (for example
+            media_player.bedroom_echo). When the attribute last_called_timestamp
+            changes (with last_called true) and the Alexa settle time has passed,
+            the engine reads what Alexa''s user changed (rev 41, NS-208). A group
+            player (area home_assistant or no area) is never this area''s Echo. Empty
+            = Alexa is not read.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - media_player
+              multiple: true
+              reorder: false
+        alexa_user:
+          name: Alexa's Home Assistant user id
+          description: 'The user id of the Home Assistant Cloud user that Alexa acts
+            as (both instances: f1cba1c382b24afcbc6360ea5ef32b9b). Only changes made
+            by this user count as Alexa''s. Empty = any person through Home Assistant
+            (a user set and no parent context), a dashboard click included.'
+          default: ''
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        alexa_settle_s:
+          name: Alexa settle time (s)
+          description: How long after the call is seen before the engine reads what
+            changed (rev 41, NS-208). The device change usually lands before Home
+            Assistant sees the call; this gives the slow ones time.
+          default: 5
+          selector:
+            number:
+              min: 0.0
+              max: 120.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        alexa_window_before_s:
+          name: Alexa window before the call (s)
+          description: The read starts this many seconds before the time the Echo
+            heard the call (its last_called_timestamp, not the time Home Assistant
+            saw it), because the device change usually lands before Home Assistant
+            sees the call.
+          default: 1
+          selector:
+            number:
+              min: 0.0
+              max: 60.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        alexa_max_lag_s:
+          name: Alexa latest arrival (s)
+          description: 'A call that Home Assistant sees more than this many seconds
+            after the Echo heard it (row time minus last_called_timestamp) counts
+            for nothing. After a restart the attribute comes back with the last call
+            as if it were new (11-09: a call from almost six hours before). Normal
+            lags seen: 3.6 to 12.2 s.'
+          default: 30
+          selector:
+            number:
+              min: 1.0
+              max: 600.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+    board:
+      name: Board (helpers)
+      icon: mdi:clipboard-text
+      input:
+        occupancy_helper:
+          name: Occupancy helper
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        confidence_select:
+          name: Confidence select
+          description: Options None, Low, Medium, High.
+          selector:
+            entity:
+              domain:
+              - input_select
+              multiple: false
+              reorder: false
+        sleepytime:
+          name: Sleepytime (Lights out)
+          description: Written by E13 (from the area's light) and by an unanswered
+            night watch call (Sleepytime off, then checkout). Leave empty for an area
+            with no Sleepytime.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        lighting_automations:
+          name: Lighting Automations
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        satellite_automations:
+          name: Satellite Automations
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        other_automation_helpers:
+          name: Other automation helpers
+          description: Restored to on at checkout and at a move-in, and saved in the
+            visit snapshot.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: true
+              reorder: false
+        light_first_flag:
+          name: Light First flag
+          description: 'Read only: by P''s quiet decision (3.3 e: Light First lit
+            an unregistered P, or P during the pause) and by E10.'
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        stepped_into_child:
+          name: Stepped into the child (mark)
+          description: 'P EMPTY (the stepped-into-the-child mark): nobody in P itself
+            while a child flag holds the suite (3.3 c); the pause (3.5). Needed only
+            where a transition''s type is child.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        in_child:
+          name: In the child (rev 27)
+          description: 'The child''s flag (R3): on only by a story into the child,
+            off only by a story of leaving the child at its own transition or by the
+            child''s watch call unanswered (the flag rule, 2.4). One flag per area.
+            Needed only where a transition''s type is child.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        transition_story:
+          name: Transition story
+          description: 'input_text, max 255. Revision 44 format (spec 1.9): one compact
+            slot per transition with an open story, keyed 1 to 4, plus the quiet record
+            and the call keys; the full read of every story goes to the logbook. Sized
+            for two transitions.'
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        visit_snapshot:
+          name: Visit snapshot
+          description: input_text, max 255. The pause of the area lights while P EMPTY
+            is on (keys p, m, l; see Area lights for the pause). Needed only where
+            a transition's type is child.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        last_action_helper:
+          name: Last action helper (rev 40, NS-207)
+          description: input_text, max 255 (for example input_text.master_bedroom_last_action_helper).
+            The engine writes the last accepted action here (k kind, c control, s
+            side, t time, u source, the voice context ids vc, n, pt and f). Read live
+            by the engine; the recorder keeps every value.
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        action_log_notify:
+          name: Action log file (notify entity, optional)
+          description: 'A notify entity of the File integration that appends to the
+            long-term file (for example notify.occupancy_actions_log, file /config/occupancy_logs/actions.log,
+            no timestamp option: the line carries its own). One line per action: time
+            | area | kind | control | side | source. Empty = no file line.'
+          default: ''
+          selector:
+            entity:
+              domain:
+              - notify
+              multiple: false
+              reorder: false
+    timers:
+      name: Timers
+      icon: mdi:timer-outline
+      input:
+        hold_timer:
+          name: Transition hold timer
+          description: Wakes the engine at the earliest open window end of any transition's
+            story (its length is computed at every reader run; there is no fixed hold).
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: false
+              reorder: false
+        question_timer:
+          name: Question timer (W)
+          description: 'W: wakes the engine at the earliest W end of any read story.'
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: false
+              reorder: false
+        courtesy_timer:
+          name: Courtesy call timer
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: false
+              reorder: false
+        quiet_timer:
+          name: Quiet timer
+          description: 'P''s watch clock (Part 4): Low, Medium or the night limit.'
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: false
+              reorder: false
+        child_limit_timer:
+          name: Child hold limit timer
+          description: The child's watch clock (Part 4). Needed only where a transition's
+            type is child.
+          default: []
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: false
+              reorder: false
+    scripts:
+      name: Scripts and actions
+      icon: mdi:script-text
+      input:
+        rank_guard_script:
+          name: Confidence rank guard script
+          default: script.area_confidence_rank_guard
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+        courtesy_script:
+          name: Courtesy call script
+          default: script.area_courtesy_call
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+        lighting_script:
+          name: Lighting-by-mode script (passed to the courtesy call)
+          description: Passed to the courtesy call for its flash. No flash while the
+            manual dark holds or P EMPTY is on. Empty = the courtesy call never flashes.
+          default: ''
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+        prompt_display:
+          name: Prompt display (View Assist sensor)
+          description: Empty = the courtesy call shows no prompt.
+          default: ''
+          selector:
+            entity:
+              domain:
+              - sensor
+              multiple: false
+              reorder: false
+        prompt_text:
+          name: Prompt text
+          default: ''
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        checkout_release_actions:
+          name: Checkout release actions
+          description: 'Run at checkout (E7 step 1) and at a move-in (E8 step 2).
+            Typically: take this area''s satellite off the person-mute list.'
+          default: []
+          selector:
+            action: {}
+mode: queued
+max: 50
+max_exceeded: warning
+variables:
+  area_key: !input area_key
+  log_name: !input log_name
+  house_mode: !input house_mode
+  w_s: !input w_s
+  courtesy_s: !input courtesy_s
+  wait_see_s: !input wait_see_s
+  sensor_expiries: !input sensor_expiries
+  default_expiry_s: !input default_expiry_s
+  margin_s: !input margin_s
+  lookback_s: !input lookback_s
+  walker_lag_s: !input walker_lag_s
+  rearm_merge_s: !input rearm_merge_s
+  watch_low_min: !input watch_low_min
+  watch_medium_min: !input watch_medium_min
+  watch_night_min: !input watch_night_min
+  last_action_helper: !input last_action_helper
+  action_log_notify: !input action_log_notify
+  voice_sats: !input voice_satellites
+  sleep_from_light: !input sleep_from_light
+  sleepytime_lights: !input sleepytime_lights
+  light_night_modes: !input light_night_modes
+  protected_modes: !input protected_modes
+  hold_modes: !input countdown_hold_modes
+  voice_log_entity: !input voice_log_entity
+  m_sensors: !input m_sensors
+  w_only_m: !input w_only_m
+  occupancy_helper: !input occupancy_helper
+  confidence_select: !input confidence_select
+  sleepytime_raw: !input sleepytime
+  lighting_automations: !input lighting_automations
+  satellite_automations: !input satellite_automations
+  light_first_flag: !input light_first_flag
+  stepped_raw: !input stepped_into_child
+  in_child_raw: !input in_child
+  transition_story: !input transition_story
+  visit_raw: !input visit_snapshot
+  hold_timer: !input hold_timer
+  question_timer: !input question_timer
+  courtesy_timer: !input courtesy_timer
+  quiet_timer: !input quiet_timer
+  child_limit_raw: !input child_limit_timer
+  lighting_script: !input lighting_script
+  prompt_display: !input prompt_display
+  prompt_text: !input prompt_text
+  human_entry: !input human_entry
+  he_g_list: !input human_only_g
+  pause_lights: !input pause_lights
+  ls_raw: !input lighting_last_set
+  ls_margin_s: !input lighting_report_margin_s
+  voice_exclude_l: !input voice_exclude
+  voice_nu: !input voice_not_understood
+  voice_intent_l: !input voice_intent_sensors
+  voice_stt_l: !input voice_stt_sensors
+  voice_blocklist_e: !input voice_blocklist
+  alexa_user_s: !input alexa_user
+  alexa_before_s: !input alexa_window_before_s
+  alexa_max_lag: !input alexa_max_lag_s
+  rank_guard_e: !input rank_guard_script
+  courtesy_script_e: !input courtesy_script
+  other_helpers: !input other_automation_helpers
+  slot_g:
+  - !input t1_g
+  - !input t2_g
+  - !input t3_g
+  - !input t4_g
+  slot_x:
+  - !input t1_x
+  - !input t2_x
+  - !input t3_x
+  - !input t4_x
+  slot_lead:
+  - !input t1_x_lead_s
+  - !input t2_x_lead_s
+  - !input t3_x_lead_s
+  - !input t4_x_lead_s
+  slot_type:
+  - !input t1_type
+  - !input t2_type
+  - !input t3_type
+  - !input t4_type
+  slot_limit:
+  - !input t1_child_limit
+  - !input t2_child_limit
+  - !input t3_child_limit
+  - !input t4_child_limit
+  sleepytime: '{{ sleepytime_raw if sleepytime_raw is string else (sleepytime_raw
+    | first | default('''')) }}'
+  stepped_into_child: '{{ stepped_raw if stepped_raw is string else (stepped_raw |
+    first | default('''')) }}'
+  in_child_helper: '{{ in_child_raw if in_child_raw is string else (in_child_raw |
+    first | default('''')) }}'
+  visit_snapshot: '{{ visit_raw if visit_raw is string else (visit_raw | first | default(''''))
+    }}'
+  child_limit_timer: '{{ child_limit_raw if child_limit_raw is string else (child_limit_raw
+    | first | default('''')) }}'
+triggers:
+- trigger: state
+  entity_id: !input t1_g
+  from: 'off'
+  to: 'on'
+  id: g_on_1
+- trigger: state
+  entity_id: !input t1_g
+  from: 'on'
+  to: 'off'
+  id: g_off_1
+- trigger: state
+  entity_id: !input t1_x
+  from: 'off'
+  to: 'on'
+  id: x_on_1
+- trigger: state
+  entity_id: !input t2_g
+  from: 'off'
+  to: 'on'
+  id: g_on_2
+- trigger: state
+  entity_id: !input t2_g
+  from: 'on'
+  to: 'off'
+  id: g_off_2
+- trigger: state
+  entity_id: !input t2_x
+  from: 'off'
+  to: 'on'
+  id: x_on_2
+- trigger: state
+  entity_id: !input t3_g
+  from: 'off'
+  to: 'on'
+  id: g_on_3
+- trigger: state
+  entity_id: !input t3_g
+  from: 'on'
+  to: 'off'
+  id: g_off_3
+- trigger: state
+  entity_id: !input t3_x
+  from: 'off'
+  to: 'on'
+  id: x_on_3
+- trigger: state
+  entity_id: !input t4_g
+  from: 'off'
+  to: 'on'
+  id: g_on_4
+- trigger: state
+  entity_id: !input t4_g
+  from: 'on'
+  to: 'off'
+  id: g_off_4
+- trigger: state
+  entity_id: !input t4_x
+  from: 'off'
+  to: 'on'
+  id: x_on_4
+- trigger: state
+  entity_id: !input m_sensors
+  from: 'off'
+  to: 'on'
+  id: m_on
+- trigger: state
+  entity_id: !input w_only_m
+  from: 'off'
+  to: 'on'
+  id: w_on
+- trigger: event
+  event_type: timer.finished
+  event_data:
+    entity_id: !input hold_timer
+  id: hold_done
+- trigger: event
+  event_type: timer.finished
+  event_data:
+    entity_id: !input question_timer
+  id: question_done
+- trigger: event
+  event_type: timer.finished
+  event_data:
+    entity_id: !input courtesy_timer
+  id: courtesy_done
+- trigger: event
+  event_type: timer.finished
+  event_data:
+    entity_id: !input quiet_timer
+  id: quiet_done
+- trigger: event
+  event_type: timer.finished
+  event_data:
+    entity_id: !input child_limit_timer
+  id: child_done
+- trigger: event
+  event_type: area_occupancy_engine
+  event_data:
+    area: !input area_key
+    kind: answered
+  id: answered
+- trigger: event
+  event_type: area_occupancy_command
+  event_data:
+    area: !input area_key
+    kind: im_here
+  id: cmd_im_here
+- trigger: event
+  event_type: area_occupancy_command
+  event_data:
+    area: !input area_key
+    kind: medium
+  id: cmd_medium
+- trigger: event
+  event_type: area_occupancy_command
+  event_data:
+    area: !input area_key
+    kind: human
+  id: cmd_human
+- trigger: event
+  event_type: area_occupancy_command
+  event_data:
+    area: !input area_key
+    kind: child_clear
+  id: cmd_child_clear
+- trigger: event
+  event_type: area_occupancy_command
+  event_data:
+    area: !input area_key
+    kind: resume_auto
+  id: cmd_resume
+- triggers: !input inner_switch_triggers
+- trigger: state
+  entity_id: !input outer_switches
+  id: outer
+- triggers: !input outer_on_triggers
+- triggers: !input outer_off_triggers
+- triggers: !input resume_auto_triggers
+- trigger: state
+  entity_id: !input sleepytime
+  from: 'off'
+  to: 'on'
+  id: sleep_on
+- trigger: state
+  entity_id: !input sleepytime
+  from: 'on'
+  to: 'off'
+  id: sleep_off
+- trigger: homeassistant
+  event: start
+  id: ha_start
+- trigger: state
+  entity_id: !input sleepytime_lights
+  not_from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+  id: sl_change
+- trigger: state
+  entity_id: !input voice_satellites
+  id: voice_ctx
+- trigger: state
+  entity_id: !input voice_satellites
+  from: responding
+  to: idle
+  for:
+    seconds: !input voice_settle_s
+  id: voice_idle
+- trigger: state
+  entity_id: !input alexa_echos
+  attribute: last_called_timestamp
+  for:
+    seconds: !input alexa_settle_s
+  id: alexa_heard
+- trigger: state
+  entity_id: !input house_mode
+  id: mode_change
+conditions: []
+actions:
+- alias: Derived settings (static)
+  variables:
+    g_all: '{{ slot_g | sum(start=[]) }}'
+    child_slots: '{% set ns = namespace(r=[]) %}{% for i in range(4) %}{% if slot_g[i]
+      | count > 0 and slot_type[i] == ''child'' %}{% set ns.r = ns.r + [i + 1] %}{%
+      endif %}{% endfor %}{{ ns.r }}'
+    normal_slots: '{% set ns = namespace(r=[]) %}{% for i in range(4) %}{% if slot_g[i]
+      | count > 0 and slot_type[i] != ''child'' %}{% set ns.r = ns.r + [i + 1] %}{%
+      endif %}{% endfor %}{{ ns.r }}'
+    helpers_all: '{{ [lighting_automations, satellite_automations] + other_helpers
+      }}'
+    d_w: '{% set s = w_s | int(60) %}{{ ''%02d:%02d:%02d'' | format(s // 3600, (s
+      % 3600) // 60, s % 60) }}'
+    d_courtesy: '{% set s = courtesy_s | int(30) %}{{ ''%02d:%02d:%02d'' | format(s
+      // 3600, (s % 3600) // 60, s % 60) }}'
+    has_sleepytime: '{{ sleepytime | length > 0 }}'
+    child_x_all: '{% set ns = namespace(r=[]) %}{% for i in range(4) %}{% if slot_g[i]
+      | count > 0 and slot_type[i] == ''child'' %}{% set ns.r = ns.r + slot_x[i] %}{%
+      endif %}{% endfor %}{{ ns.r }}'
+    n1_child_dur: '{% set ns = namespace(m=0) %}{% for i in range(4) %}{% if ns.m
+      == 0 and slot_g[i] | count > 0 and slot_type[i] == ''child'' %}{% set ns.m =
+      slot_limit[i] | int(120) %}{% endif %}{% endfor %}{% set m = ns.m if ns.m >
+      0 else 120 %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
+    n1_keys: '{{ [''1'', ''2'', ''3'', ''4'', ''q'', ''md'', ''nw'', ''cc'', ''cs'',
+      ''mv'', ''pp''] }}'
+    n1_vword: '{{ {''E'': ''ENDED IN P'', ''X'': ''EXITED P'', ''B'': ''BOTH'', ''K'':
+      ''PEEK'', ''U'': ''UNCLEAR'', ''I'': ''INTO THE CHILD'', ''O'': ''OUT OF THE
+      CHILD'', ''S'': ''STAYED IN THE CHILD'', ''Q'': ''PEEK AT THE CHILD'', ''Y'':
+      ''STAYED IN THE CHILD'', ''M'': ''MAY BE EMPTY (UNCLEAR, nobody seen in W)'',
+      ''P'': ''SOMEONE IN P (UNCLEAR, a P witness in W)'', ''N'': ''UNCLEAR (W cut
+      by the next G at the same transition: the next story decides)''} }}'
+- alias: Read the board and the timers now (queued runs read the state at the time
+    they run)
+  variables:
+    n: '{{ (trigger.id | string).split(''_'')[-1] | int(0) }}'
+    now_ts: '{{ now().timestamp() | int }}'
+    registered: '{{ is_state(occupancy_helper, ''on'') }}'
+    level_rank: '{{ {''Low'': 1, ''Medium'': 2, ''High'': 3}.get(states(confidence_select),
+      0) }}'
+    stepped: '{{ is_state(stepped_into_child, ''on'') }}'
+    in_child: '{{ is_state(in_child_helper, ''on'') }}'
+    sleepy: '{{ is_state(sleepytime, ''on'') }}'
+    hold_active: '{{ is_state(hold_timer, ''active'') }}'
+    question_open: '{{ is_state(question_timer, ''active'') }}'
+    courtesy_active: '{{ is_state(courtesy_timer, ''active'') }}'
+    child_limit_state: '{{ states(child_limit_timer) }}'
+    g_on_now: '{{ g_all | select(''is_state'', ''on'') | list }}'
+    m_on_now: '{{ m_sensors | select(''is_state'', ''on'') | list }}'
+    trig_ent: '{{ trigger.entity_id if trigger.entity_id is defined else '''' }}'
+    mode_now: '{{ states(house_mode) }}'
+    he_cfg: '{{ human_entry | length > 0 }}'
+    he_on: '{{ he_cfg and is_state(human_entry, ''on'') }}'
+- alias: 'rev 40 (NS-207) (0), rev 44: the last action record (the held outer press
+    record is gone, Part 5.3: a press joins its transition''s story)'
+  variables:
+    now_f: '{{ now().timestamp() }}'
+    la: '{% set p = states(last_action_helper) | from_json({}) %}{{ p if p is mapping
+      else {} }}'
+- alias: 'rev 40 (NS-207) source of a light change (D-PRN-211; session 11-09 items
+    52, 57): auto = a parent context (an HA automation or script); person = a user
+    and no parent (Alexa through HA Cloud, the dashboard, the app); voice = no user,
+    no parent, and a context id that matches a recent state change of this area''s
+    voice satellites (HA voice); outside = none of these (the wall dimmer, the Lutron
+    app, a Pico paired to a dimmer) and every event or device trigger'
+  variables:
+    ctx_has: '{{ trigger.id in [''outer'', ''sl_change''] and trigger.to_state is
+      not none }}'
+    ctx_id: '{{ trigger.to_state.context.id if ctx_has else '''' }}'
+    ctx_parent: '{{ ctx_has and trigger.to_state.context.parent_id is not none }}'
+    ctx_user: '{{ ctx_has and trigger.to_state.context.user_id is not none }}'
+    voice_suffixes: '{% set ns = namespace(l=la.get(''vc'', [])) %}{% for s in voice_sats
+      %}{% if states[s] is not none %}{% set ns.l = ns.l + [states[s].context.id[-12:]]
+      %}{% endif %}{% endfor %}{{ ns.l }}'
+    src: '{% if not ctx_has %}outside{% elif ctx_parent %}auto{% elif ctx_user %}person{%
+      elif ctx_id | length > 11 and ctx_id[-12:] in voice_suffixes %}voice{% else
+      %}outside{% endif %}'
+- alias: 'N1 (rev 44, NS-226) THE TRANSITION READER, part 1: what this run is (Part
+    1). A story belongs to ONE transition and is held only by its G. The story helper
+    keeps one compact slot per transition with an open story, keyed "1" to "4": [phase
+    (r = the window is open, w = W is open), start side (p = the P side, b = the beyond
+    side or, at a child transition, the child side, n = neither), the first G turn-on
+    (epoch seconds), then offsets in seconds from it: the last G turn-on, the settle
+    S (-1 while a G of the transition is on), the window end C (-1 until settled),
+    the evidence bits, the verdict, the W end]. Bits: 1 P fired after the first G,
+    2 X fired after the first G, 4 X fired after the last G turn-on, 8 P started more
+    than the after-the-walker lag after S, 16 X started more than the lag after S,
+    32 the G is tagged Human only, 64 an outer OFF press joined, 128 an outer ON press
+    joined, 256 a P witness in W, 512 an X of the transition was held (on longer than
+    its own expiry + margin at the first G): no start side, the story is read by the
+    closing state (1.5 c). Every time is the sensor''s own last_changed.'
+  variables:
+    n1_kind: '{% set i = trigger.id | string %}{% if i.startswith(''g_on_'') %}g_on{%
+      elif i.startswith(''g_off_'') %}g_off{% elif i.startswith(''x_on_'') %}x_on{%
+      elif i in [''m_on'', ''w_on''] %}{{ i }}{% elif i == ''hold_done'' %}hold{%
+      elif i == ''question_done'' %}q{% else %}other{% endif %}'
+    n1_t: '{{ (trigger.to_state.last_changed.timestamp() | round(1)) if (trigger.to_state
+      is defined and trigger.to_state is not none) else (now().timestamp() | round(1))
+      }}'
+    n1_now: '{{ now().timestamp() | round(1) }}'
+    n1_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p
+      is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+    n1_exp: '{{ sensor_expiries if sensor_expiries is mapping else {} }}'
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 2: a turn-on within the re-arm merge
+    of its own turn-off is one detection, not a new one (1.6); busy = a story is open'
+  variables:
+    n1_merge: '{{ trigger.from_state is defined and trigger.from_state is not none
+      and trigger.from_state.state == ''off'' and (n1_t | float(0)) - (trigger.from_state.last_changed.timestamp()
+      | round(1)) < rearm_merge_s | float(0.5) }}'
+    busy: '{{ (n1_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list
+      | count) > 0 }}'
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 3: the reader itself (1.1 to 1.7).
+    g_on: open a story at this transition, or join it (a G again within the wait and
+    see window of S, or while a G of the transition is still on), or, when the window
+    is still open but the wait and see window of S has passed, close it early (the
+    next G turn-on: read it now, nothing after is evidence) and open the next; a G
+    during W cuts that W. g_off: the settle S once every G of the transition is off,
+    and the window end C = the latest of S + the wait and see window and, for every
+    side sensor that reported in the window (from the first G minus the look-back),
+    S + its own expiry + the margin. x_on, m_on, w_on: the evidence bits, and a sensor
+    that turns on within the wait and see window of S moves C to S + its own expiry
+    + the margin. hold_done: read every story whose window has closed. question_done:
+    finish every story whose W is over (an UNCLEAR story is decided by W, Part 3.2)
+    and fold it into the quiet record q.'
+  variables:
+    n1: '{%- set mg = margin_s | float(2) -%} {%- set lb = lookback_s | float(3) -%}
+      {%- set ws = wait_see_s | float(10) -%} {%- set lag = walker_lag_s | float(1)
+      -%} {%- set dx = default_expiry_s | float(5) -%} {%- set E = n1_exp -%} {%-
+      set T = n1_t | float(0) -%} {%- set NOW = n1_now | float(0) -%} {%- set ns =
+      namespace(sx=n1_sx, reads=[], fin=[], opened='''', cg='''') -%} {%- macro xp(e)
+      -%}{{ E.get(e, dx) | float(dx) }}{%- endmacro -%} {%- macro bit(b, v) -%}{{
+      1 if ((b | int(0)) // v) % 2 == 1 else 0 }}{%- endmacro -%} {%- macro persists(e,
+      wl, ca) -%} {%- set st = states[e] -%} {%- if st is none or st.state not in
+      [''on'', ''off''] -%}0 {%- else -%} {%- set lc = st.last_changed.timestamp()
+      -%} {#- FIX-1 (Opus round 2, spec 1.6): on at C with its own limit at or before
+      C = still reporting at and past its limit -#} {%- if st.state == ''on'' and
+      lc <= ca and wl <= ca -%}1 {%- elif st.state == ''off'' and lc <= ca and lc
+      > wl -%}1 {%- elif st.state == ''off'' and lc > ca and wl <= ca -%}1 {%- else
+      -%}0{%- endif -%} {%- endif -%} {%- endmacro -%} {%- macro read(k, ca) -%} {%-
+      set s = ns.sx[k] -%} {%- set n = k | int -%} {%- set b = s[6] | int(0) -%} {%-
+      set g0 = s[2] | float -%} {%- set S = g0 + (s[4] | float) -%} {%- set pp = namespace(p=(bit(b,
+      8) == ''1''), x=(bit(b, 16) == ''1'')) -%} {%- for e in m_sensors -%}{%- if
+      not pp.p and persists(e, S + (xp(e) | float) + mg, ca) == ''1'' -%}{%- set pp.p
+      = true -%}{%- endif -%}{%- endfor -%} {%- for e in slot_x[n - 1] -%}{%- if not
+      pp.x and persists(e, S + (xp(e) | float) + mg, ca) == ''1'' -%}{%- set pp.x
+      = true -%}{%- endif -%}{%- endfor -%} {%- set fP = bit(b, 1) == ''1'' -%} {%-
+      set xh = bit(b, 512) == ''1'' -%} {%- set fB = bit(b, 2) == ''1'' -%} {%- set
+      pin = fP or pp.p -%} {%- set bk = bit(b, 4) == ''1'' -%} {%- set pP = pp.p -%}
+      {%- set pB = pp.x -%} {%- set sf = s[1] -%} {#- FIX-2c (Opus rounds 3 and 4,
+      spec 1.5 c, D-PRN-284 item 7): the transition''s X is HELD (on continuously for longer
+      than its own expiry + margin at the first G): no start side; the verdict comes
+      from the closing state and what fired. X ended on time (not still reporting
+      past its expiry + margin) with P evidence (P fired after the G, 1.5 b, or P
+      still reporting, 1.6) = the walker came out of the X side; X still reporting
+      and P not = the X side stays occupied; both = BOTH; else UNCLEAR -#} {%- if
+      xh -%} {%- if slot_type[n - 1] == ''child'' -%}{%- set v = ''O'' if (not pB
+      and pin) else (((''Y'' if is_state(in_child_helper, ''on'') else ''I'') if not
+      pP else ''B'') if pB else ''U'') -%} {%- else -%}{%- set v = ''E'' if (not pB
+      and pin) else ((''X'' if not pP else ''B'') if pB else ''U'') -%}{%- endif -%}
+      {%- elif slot_type[n - 1] == ''child'' -%} {%- if sf == ''b'' -%}{%- set v =
+      ''B'' if (fP and pB) else (''O'' if fP else (''S'' if pB else ''U'')) -%} {%-
+      else -%}{%- set v = ''Q'' if (not fB and not pB) else (''B'' if (pB and pP)
+      else (''I'' if pB else ''U'')) -%}{%- endif -%} {%- else -%} {%- if sf == ''p''
+      -%}{%- set v = ''B'' if (fB and pP) else (''X'' if fB else (''E'' if pP else
+      ''U'')) -%} {%- elif sf == ''b'' -%}{# Opus ruling Q3(b): an X after the last
+      G while P still reports meets neither line of 1.7: UNCLEAR, W decides #}{%-
+      set v = ''E'' if (fP and not bk) else (''K'' if (bk and not pP) else ''U'')
+      -%} {%- else -%}{# D-PRN-284 item 6, D-PROC-144: no side active before the
+      G: X after the G and P reporting = BOTH; P reporting, or P fired with no X =
+      ENDED IN P; X only = PEEK; else UNCLEAR #}{%- set v = ''B'' if (fB and pP) else
+      (''E'' if (pP or (fP and not fB)) else (''K'' if (fB and not fP) else ''U''))
+      -%}{%- endif -%} {%- endif -%} {%- set we = (NOW - g0 + (w_s | float(60))) |
+      round(1) -%} {%- set ns.sx = ns.sx | combine({k: [''w'', s[1], s[2], s[3], s[4],
+      ((ca - g0) | round(1)), b, v, we]}) -%} {%- set ns.reads = ns.reads + [{''k'':
+      k, ''ct'': slot_type[n - 1] == ''child'', ''v'': v, ''sf'': sf, ''fp'': fP,
+      ''fb'': fB, ''bk'': bk, ''pp'': pP, ''pb'': pB, ''b'': b, ''xh'': xh, ''g0'':
+      g0, ''gl'': s[3], ''S'': s[4], ''C'': ((ca - g0) | round(1))}] -%} {%- endmacro
+      -%} {%- macro finish(k, cut) -%} {%- set s = ns.sx[k] -%} {%- set n = k | int
+      -%} {%- set b = s[6] | int(0) -%} {%- set ct = slot_type[n - 1] == ''child''
+      -%} {%- set wit = bit(b, 256) == ''1'' -%} {%- set v = s[7] -%} {%- if v ==
+      ''U'' -%} {%- if cut -%}{%- set v = ''N'' -%} {%- elif ct -%}{%- set v = ''P''
+      if wit else ''I'' -%} {%- else -%}{%- set v = ''E'' if wit else ''M'' -%}{%-
+      endif -%} {%- endif -%} {%- set hu = bit(b, 32) == ''1'' -%} {%- set press =
+      (bit(b, 64) == ''1'') or (bit(b, 128) == ''1'') -%} {%- set inp = namespace(v=(ns.sx.get(''q'',
+      '''') | string)[:1] == ''i'') -%} {%- for k2, s2 in ns.sx.items() if k2 in [''1'',
+      ''2'', ''3'', ''4''] and k2 != k and s2[0] == ''w'' and s2[7] in [''E'', ''B'',
+      ''O''] -%}{%- set inp.v = true -%}{%- endfor -%} {%- set skip = ct and not registered
+      and not hu and not he_on and not inp.v -%} {%- set o = '''' if skip else ({''E'':
+      ''i'', ''B'': ''i'', ''X'': ''x'', ''M'': ''x'', ''O'': ''i'', ''P'': ''i'',
+      ''I'': ''c'', ''Y'': ''c''}.get(v, '''')) -%} {%- if o == ''i'' -%} {%- set
+      ns.sx = ns.sx | combine({''q'': ''i'' ~ (''H'' if (press and not ct and v in
+      [''E'', ''P'']) else (''M'' if hu else ''L'')) ~ (''1'' if (not ct and s[1]
+      != ''p'' and v != ''B'') else ''0'') ~ ''0''}) -%} {%- elif o in [''x'', ''c'']
+      -%} {%- set ns.sx = ns.sx | combine({''q'': o ~ ''-0'' ~ (''1'' if (v == ''X''
+      and hu) else ''0'')}) -%} {%- endif -%} {%- if not ct and v in [''X'', ''M'',
+      ''B''] and bit(b, 64) == ''1'' -%} {%- set ns.sx = ns.sx | combine({''md'':
+      1}) -%} {%- endif -%} {%- set ns.fin = ns.fin + [{''k'': k, ''ct'': ct, ''v0'':
+      s[7], ''v'': v, ''o'': o, ''w'': wit, ''cut'': cut, ''skip'': skip, ''hu'':
+      hu, ''sf'': s[1], ''b'': b, ''g0'': s[2]}] -%} {%- set ns.sx = dict(ns.sx.items()
+      | rejectattr(''0'', ''eq'', k) | list) -%} {%- endmacro -%} {%- set pp0 = ns.sx.get(''pp'',
+      0) | float(0) -%} {%- if pp0 != 0 and T - (pp0 | abs) > lb + 1 -%} {%- set ns.sx
+      = dict(ns.sx.items() | rejectattr(''0'', ''eq'', ''pp'') | list) -%} {%- endif
+      -%} {%- if n1_kind == ''g_on'' and n > 0 -%} {%- set k = n | string -%} {%-
+      set cur = ns.sx.get(k) -%} {%- set join = false -%} {%- if cur is not none and
+      cur[0] == ''r'' -%} {%- if (cur[4] | float) < 0 or T <= (cur[2] | float) + (cur[4]
+      | float) + ws -%} {%- set join = true -%} {%- else -%} {%- set _r = read(k,
+      T) -%} {%- set _f = finish(k, true) -%} {%- endif -%} {%- elif cur is not none
+      and cur[0] == ''w'' -%} {%- set _f = finish(k, true) -%} {%- endif -%} {%- if
+      join -%} {%- set b = cur[6] | int(0) -%} {%- set b = (b - 4) if bit(b, 4) ==
+      ''1'' else b -%} {%- set b = (b + 32) if (trig_ent in he_g_list and bit(b, 32)
+      == ''0'') else b -%} {%- set ns.sx = ns.sx | combine({k: [''r'', cur[1], cur[2],
+      ((T - (cur[2] | float)) | round(1)), -1, -1, b, '''', 0]}) -%} {%- else -%}
+      {%- set px = namespace(p=false, x=false, xl=999.0, h=false) -%} {%- for e in
+      m_sensors -%} {%- set st = states[e] -%} {%- if st is not none -%} {%- set lc
+      = st.last_changed.timestamp() -%} {%- if (st.state == ''on'' and lc <= T + 0.5)
+      or (st.state == ''off'' and lc >= T - lb) -%}{%- set px.p = true -%}{%- endif
+      -%} {%- endif -%} {%- endfor -%} {%- for e in slot_x[n - 1] -%} {%- set st =
+      states[e] -%} {%- if st is not none -%} {%- set lc = st.last_changed.timestamp()
+      -%} {#- FIX-2c (1.5 a, 1.5 c): an X is HELD only when it has been on continuously
+      for longer than its own expiry + margin at the first G; an X on for less is
+      the walker approaching and leads into the G by the normal rules -#} {%- set
+      hx = T - (xp(e) | float(dx)) - mg -%} {%- if (st.state == ''on'' and lc >= hx
+      and lc <= T + 0.5) or (st.state == ''off'' and lc >= T - lb) -%}{%- set px.x
+      = true -%}{%- endif -%} {%- if st.state == ''on'' and lc < hx -%}{%- set px.h
+      = true -%}{%- endif -%} {%- if st.state == ''on'' and lc >= hx and lc <= T +
+      0.5 and (T - lc) < px.xl -%}{%- set px.xl = T - lc -%}{%- endif -%} {%- endif
+      -%} {%- endfor -%} {#- FIX-2c: a HELD X (on longer than its own expiry + margin
+      at the first G) gives no start side (''h''): the story is read by the closing
+      state (bit 512) -#} {%- set sf = ''h'' if px.h else (''p'' if (px.x and px.p
+      and px.xl < (slot_lead[n - 1] | float(1.5))) else (''b'' if px.x else (''p''
+      if px.p else ''n''))) -%} {%- set b = (32 if trig_ent in he_g_list else 0) +
+      (512 if px.h else 0) -%} {%- set ppv = ns.sx.get(''pp'', 0) | float(0) -%} {%-
+      if n in normal_slots and ppv != 0 and (ppv | abs) >= T - lb - 1 -%} {%- set
+      b = b + (64 if ppv > 0 else 128) -%} {%- set ns.sx = dict(ns.sx.items() | rejectattr(''0'',
+      ''eq'', ''pp'') | list) -%} {%- endif -%} {%- set ns.sx = ns.sx | combine({k:
+      [''r'', sf, T, 0, -1, -1, b, '''', 0]}) -%} {%- set ns.opened = k -%} {%- set
+      ns.cg = (''b'' if sf == ''h'' else sf) if n in child_slots else '''' -%} {%-
+      endif -%} {%- elif n1_kind == ''g_off'' and n > 0 -%} {%- set k = n | string
+      -%} {%- set cur = ns.sx.get(k) -%} {%- if cur is not none and cur[0] == ''r''
+      and (slot_g[n - 1] | select(''is_state'', ''on'') | list | count) == 0 -%} {%-
+      set g0 = cur[2] | float -%} {%- set S = T - g0 -%} {%- set c = namespace(v=S
+      + ws) -%} {%- for e in m_sensors + slot_x[n - 1] -%} {%- set st = states[e]
+      -%} {%- if st is not none and (st.state == ''on'' or (st.state == ''off'' and
+      st.last_changed.timestamp() >= g0 - lb)) -%} {%- set c.v = [c.v, S + (xp(e)
+      | float) + mg] | max -%} {%- endif -%} {%- endfor -%} {%- set ns.sx = ns.sx
+      | combine({k: [''r'', cur[1], cur[2], cur[3], (S | round(1)), (c.v | round(1)),
+      cur[6], '''', 0]}) -%} {%- endif -%} {%- elif n1_kind in [''x_on'', ''m_on'',
+      ''w_on''] -%} {%- for k, s in n1_sx.items() if k in [''1'', ''2'', ''3'', ''4'']
+      -%} {%- set sn = k | int -%} {%- set g0 = s[2] | float -%} {%- set S = s[4]
+      | float -%} {%- set C = s[5] | float -%} {%- set b = s[6] | int(0) -%} {%- set
+      mine = (n1_kind == ''x_on'' and sn == n) or n1_kind == ''m_on'' -%} {%- if s[0]
+      == ''r'' and mine and T >= g0 - 0.05 -%} {%- set side = 2 if n1_kind == ''x_on''
+      else 1 -%} {%- set late = 16 if n1_kind == ''x_on'' else 8 -%} {%- set q = namespace(b=b,
+      c=C) -%} {%- if not n1_merge -%} {%- if bit(q.b, side) == ''0'' -%}{%- set q.b
+      = q.b + side -%}{%- endif -%} {%- if n1_kind == ''x_on'' and T >= g0 + (s[3]
+      | float) - 0.05 and bit(q.b, 4) == ''0'' -%}{%- set q.b = q.b + 4 -%}{%- endif
+      -%} {%- if S >= 0 and T > g0 + S + lag and (C < 0 or T < g0 + C) and bit(q.b,
+      late) == ''0'' -%}{%- set q.b = q.b + late -%}{%- endif -%} {%- endif -%} {%-
+      if S >= 0 and T <= g0 + S + ws -%}{%- set q.c = [C, S + (xp(trig_ent) | float)
+      + mg] | max -%}{%- endif -%} {%- set ns.sx = ns.sx | combine({k: [s[0], s[1],
+      s[2], s[3], s[4], (q.c | round(1)), q.b, s[7], s[8]]}) -%} {%- elif s[0] ==
+      ''w'' and n1_kind in [''m_on'', ''w_on''] and not n1_merge and T <= g0 + (s[8]
+      | float) and bit(b, 256) == ''0'' -%} {%- set ns.sx = ns.sx | combine({k: [s[0],
+      s[1], s[2], s[3], s[4], s[5], b + 256, s[7], s[8]]}) -%} {%- endif -%} {%- endfor
+      -%} {%- elif n1_kind == ''hold'' -%} {%- for k, s in n1_sx.items() if k in [''1'',
+      ''2'', ''3'', ''4''] and s[0] == ''r'' and (s[4] | float) >= 0 and (s[5] | float)
+      >= 0 and (s[2] | float) + (s[5] | float) <= NOW + 0.3 -%} {%- set _r = read(k,
+      (s[2] | float) + (s[5] | float)) -%} {%- endfor -%} {%- elif n1_kind == ''q''
+      -%} {%- for k, s in n1_sx.items() if k in [''1'', ''2'', ''3'', ''4''] and s[0]
+      == ''w'' and (s[2] | float) + (s[8] | float) <= NOW + 0.3 -%} {%- set _f = finish(k,
+      false) -%} {%- endfor -%} {%- endif -%} {{ {''sx'': ns.sx, ''reads'': ns.reads,
+      ''fin'': ns.fin, ''opened'': ns.opened, ''cg'': ns.cg} }}'
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 4: when the reader must wake next
+    (the earliest open window end and the earliest W end, now and before this run)'
+  variables:
+    n1_hold_at: '{% set z = namespace(t=0) %}{% for k, s in n1.sx.items() if k in
+      [''1'', ''2'', ''3'', ''4''] and s[0] == ''r'' and (s[5] | float) >= 0 %}{%
+      set e = (s[2] | float) + (s[5] | float) %}{% if z.t == 0 or e < z.t %}{% set
+      z.t = e %}{% endif %}{% endfor %}{{ z.t }}'
+    n1_w_at: '{% set z = namespace(t=0) %}{% for k, s in n1.sx.items() if k in [''1'',
+      ''2'', ''3'', ''4''] and s[0] == ''w'' %}{% set e = (s[2] | float) + (s[8] |
+      float) %}{% if z.t == 0 or e < z.t %}{% set z.t = e %}{% endif %}{% endfor %}{{
+      z.t }}'
+    n1_hold_was: '{% set z = namespace(t=0) %}{% for k, s in n1_sx.items() if k in
+      [''1'', ''2'', ''3'', ''4''] and s[0] == ''r'' and (s[5] | float) >= 0 %}{%
+      set e = (s[2] | float) + (s[5] | float) %}{% if z.t == 0 or e < z.t %}{% set
+      z.t = e %}{% endif %}{% endfor %}{{ z.t }}'
+    n1_w_was: '{% set z = namespace(t=0) %}{% for k, s in n1_sx.items() if k in [''1'',
+      ''2'', ''3'', ''4''] and s[0] == ''w'' %}{% set e = (s[2] | float) + (s[8] |
+      float) %}{% if z.t == 0 or e < z.t %}{% set z.t = e %}{% endif %}{% endfor %}{{
+      z.t }}'
+    n1_redark: '{{ n1_kind != ''other'' and stepped_into_child | length > 0 and is_state(stepped_into_child,
+      ''on'') and ((n1.reads | selectattr(''ct'') | selectattr(''v'', ''in'', [''S'',
+      ''I'', ''Y'']) | list | count) + (n1.fin | selectattr(''ct'') | selectattr(''v0'',
+      ''eq'', ''U'') | selectattr(''v'', ''eq'', ''I'') | list | count)) > 0 }}'
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 5: write the story helper (only
+    when it changed), log every read and every finished story in full (1.9), and wake
+    the engine at the earliest open window end (the Transition hold timer, its length
+    computed) and at the earliest W end (the Question timer)'
+  if:
+  - condition: template
+    value_template: '{{ n1_kind != ''other'' }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ (n1.sx | to_json) != (n1_sx | to_json) }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{{ n1.sx | to_json }}'
+  - repeat:
+      for_each: '{{ n1.reads }}'
+      sequence:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'STORY READ (rev 44) T{{ repeat.item.k }} ({{ ''child'' if repeat.item.ct
+            else ''exit'' }} transition): {{ n1_vword.get(repeat.item.v, repeat.item.v)
+            }}. Came from {{ {''p'': ''the P side'', ''b'': (''the child side'' if
+            repeat.item.ct else ''beyond''), ''n'': ''neither side'', ''h'': ''no
+            start side (the X was on since before the window; read by the closing
+            state)''}.get(repeat.item.sf, repeat.item.sf) }}; first G {{ repeat.item.g0
+            | timestamp_custom(''%H:%M:%S'') }}, last G +{{ repeat.item.gl }} s, settle
+            S +{{ repeat.item.S }} s, window closed +{{ repeat.item.C }} s; after
+            the walker reached the G: P fired {{ repeat.item.fp }}, X fired {{ repeat.item.fb
+            }}{{ '' (the X was held on, longer than its own expiry + margin, before
+            the G)'' if repeat.item.xh else '''' }}, X after the last G {{ repeat.item.bk
+            }}; closing state: P still reporting {{ repeat.item.pp }}, X still reporting
+            {{ repeat.item.pb }}; Human only G {{ (repeat.item.b | int(0) // 32) %
+            2 == 1 }}, outer press {{ ''OFF'' if (repeat.item.b | int(0) // 64) %
+            2 == 1 else (''ON'' if (repeat.item.b | int(0) // 128) % 2 == 1 else ''none'')
+            }}; W opens ({{ w_s }} s)'
+          entity_id: '{{ occupancy_helper }}'
+  - repeat:
+      for_each: '{{ n1.fin }}'
+      sequence:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'STORY FINAL (rev 44) T{{ repeat.item.k }} ({{ ''child'' if repeat.item.ct
+            else ''exit'' }} transition, first G {{ repeat.item.g0 | timestamp_custom(''%H:%M:%S'')
+            }}): {{ n1_vword.get(repeat.item.v, repeat.item.v) }}{{ '' (read UNCLEAR;
+            '' ~ (''a P witness in W'' if repeat.item.w else ''nobody seen in W'')
+            ~ '')'' if repeat.item.v0 == ''U'' and not repeat.item.cut else '''' }}{{
+            ''; W cut by the next G at the same transition'' if repeat.item.cut else
+            '''' }}{{ ''; Part 2.5 A: the suite is unregistered and this child transition
+            G is not tagged Human only, so the story does nothing'' if repeat.item.skip
+            else '''' }}; for P at quiet: {{ {''i'': ''someone in P'', ''x'': ''an
+            exit, nobody in P'', ''c'': ''nobody in P, into the child'', '''': ''nothing''}.get(repeat.item.o,
+            repeat.item.o) }}'
+          entity_id: '{{ occupancy_helper }}'
+  - choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ n1_hold_at | float(0) > 0 and ((n1_hold_at | float(0)
+          - n1_hold_was | float(0)) | abs > 0.05 or not is_state(hold_timer, ''active''))
+          }}'
+      sequence:
+      - action: timer.start
+        target:
+          entity_id: !input hold_timer
+        data:
+          duration: '{% set s = [((n1_hold_at | float(0)) - now().timestamp()) | round(0,
+            ''ceil'') | int(1), 1] | max %}{{ ''%02d:%02d:%02d'' | format(s // 3600,
+            (s % 3600) // 60, s % 60) }}'
+    - conditions:
+      - condition: template
+        value_template: '{{ n1_hold_at | float(0) == 0 and is_state(hold_timer, ''active'')
+          }}'
+      sequence:
+      - action: timer.cancel
+        target:
+          entity_id: !input hold_timer
+  - choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ n1_w_at | float(0) > 0 and ((n1_w_at | float(0) - n1_w_was
+          | float(0)) | abs > 0.05 or not is_state(question_timer, ''active'')) }}'
+      sequence:
+      - action: timer.start
+        target:
+          entity_id: !input question_timer
+        data:
+          duration: '{% set s = [((n1_w_at | float(0)) - now().timestamp()) | round(0,
+            ''ceil'') | int(1), 1] | max %}{{ ''%02d:%02d:%02d'' | format(s // 3600,
+            (s % 3600) // 60, s % 60) }}'
+    - conditions:
+      - condition: template
+        value_template: '{{ n1_w_at | float(0) == 0 and is_state(question_timer, ''active'')
+          }}'
+      sequence:
+      - action: timer.cancel
+        target:
+          entity_id: !input question_timer
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 6: what a read does at once (Part
+    2). A child transition story in an unregistered suite whose G is not tagged Human
+    only does nothing (2.5 A; the suite counts as registered when another story in
+    P has already put someone in P, and Human entry on drives 2.4, 2.2). INTO THE
+    CHILD or BOTH at a child transition: the child''s flag on and the suite registered
+    at the level of the story that put the walker in the suite (its own G, or an earlier
+    story in P with a higher level, 3.3 a, D-PRN-269; the flag rule: only a story
+    changes a flag). OUT OF THE CHILD: the flag off. ENDED IN P at an exit transition
+    with no other story in P open: P registered at once at the story''s level (2.3);
+    otherwise P decides at quiet. EXITED P or BOTH at an exit transition: a held manual
+    setting is dropped (3.5). Everything else waits for W and quiet.'
+  repeat:
+    for_each: '{{ n1.reads if n1_kind != ''other'' else [] }}'
+    sequence:
+    - variables:
+        r6: '{{ repeat.item }}'
+    - variables:
+        r6_hu: '{{ (r6.b | int(0) // 32) % 2 == 1 }}'
+        r6_press: '{{ (r6.b | int(0) // 64) % 4 > 0 }}'
+        r6_reg: '{{ is_state(occupancy_helper, ''on'') }}'
+        r6_others: '{{ (n1.sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4''])
+          | reject(''eq'', r6.k) | list | count) > 0 }}'
+        r6_snap: '{% if visit_snapshot | length > 0 %}{% set o = states(visit_snapshot)
+          | from_json({}) %}{{ o if o is mapping else {} }}{% else %}{{ {} }}{% endif
+          %}'
+        r6_he: '{{ he_cfg and is_state(human_entry, ''on'') }}'
+        r6_pl: '{% set z = namespace(r=({''H'': 3, ''M'': 2, ''L'': 1}.get(((n1.sx.get(''q'',
+          '''') | string) ~ ''--'')[1], 0) if (n1.sx.get(''q'', '''') | string)[:1]
+          == ''i'' else 0)) %}{% for k2, s2 in n1.sx.items() if k2 in [''1'', ''2'',
+          ''3'', ''4''] and k2 != r6.k and s2[0] == ''w'' and s2[7] in [''E'', ''B'',
+          ''O''] %}{% set lv = 3 if (((s2[6] | int(0)) // 64) % 4 > 0 and (k2 | int)
+          in normal_slots) else (2 if ((s2[6] | int(0)) // 32) % 2 == 1 else 1) %}{%
+          if lv > z.r %}{% set z.r = lv %}{% endif %}{% endfor %}{{ z.r }}'
+    - variables:
+        r6_own: '{{ 3 if (r6_press and not r6.ct) else (2 if r6_hu else 1) }}'
+        r6_skip: '{{ r6.ct and not r6_reg and not r6_hu and not r6_he and r6_pl |
+          int(0) == 0 }}'
+    - variables:
+        r6_lvl: '{{ {3: ''High'', 2: ''Medium''}.get([r6_own | int(1), (r6_pl | int(0))
+          if r6.ct else 0] | max, ''Low'') }}'
+    - choose:
+      - alias: 'Part 2.5 A: the suite is unregistered (no story in P has put anyone
+          in P and Human entry is off: 2.2 says Human entry drives 2.4) and this child
+          transition G is not tagged Human only: the story does nothing'
+        conditions:
+        - condition: template
+          value_template: '{{ r6_skip }}'
+        sequence:
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.5 A): the suite is unregistered
+              and this G is not tagged Human only: {{ n1_vword.get(r6.v, r6.v) }}
+              does nothing'
+            entity_id: '{{ occupancy_helper }}'
+      - alias: 'Child transition, INTO THE CHILD or BOTH: the flag on; the suite registered
+          (P EMPTY is decided at quiet)'
+        conditions:
+        - condition: template
+          value_template: '{{ r6.ct and r6.v in [''I'', ''Y'', ''B''] }}'
+        sequence:
+        - if:
+          - condition: template
+            value_template: '{{ in_child_helper | length > 0 }}'
+          then:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input in_child
+        - if:
+          - condition: template
+            value_template: '{{ not r6_reg }}'
+          then:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input occupancy_helper
+          - action: !input rank_guard_script
+            data:
+              select_entity: !input confidence_select
+              level: '{{ r6_lvl }}'
+              direct: false
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.4): {{ n1_vword.get(r6.v,
+              r6.v) }}: In the child on{{ ''; the suite registered at '' ~ r6_lvl
+              if not r6_reg else '''' }}; P EMPTY is decided at quiet'
+            entity_id: '{{ occupancy_helper }}'
+      - alias: 'Child transition, OUT OF THE CHILD: the flag off (its watch ends)
+          and P EMPTY off with it (rev 45, D-PRN-286: the pause rests on the flag)'
+        conditions:
+        - condition: template
+          value_template: '{{ r6.ct and r6.v == ''O'' }}'
+        sequence:
+        - variables:
+            oc_mark: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+              ''on'') }}'
+        - if:
+          - condition: template
+            value_template: '{{ in_child_helper | length > 0 }}'
+          then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input in_child
+        - if:
+          - condition: template
+            value_template: '{{ oc_mark }}'
+          then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input stepped_into_child
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'STORY READ T{{ r6.k }} (rev 45, Part 2.4): OUT OF THE CHILD:
+              In the child off; {{ ''P EMPTY off (the pause ends with the flag it
+              rested on, D-PRN-286); '' if oc_mark else '''' }}the walker is someone
+              in P (decided at quiet)'
+            entity_id: '{{ occupancy_helper }}'
+      - alias: 'Exit transition, ENDED IN P with no other story in P open: P registered
+          at once (2.3, D-PRN-269)'
+        conditions:
+        - condition: template
+          value_template: '{{ not r6.ct and r6.v == ''E'' and not r6_others }}'
+        sequence:
+        - action: input_boolean.turn_on
+          target:
+            entity_id: !input occupancy_helper
+        - action: !input rank_guard_script
+          data:
+            select_entity: !input confidence_select
+            level: '{{ r6_lvl }}'
+            direct: false
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.3): ENDED IN P with no
+              other story open: P registered at once ({{ r6_lvl }}{{ '', an outer
+              press joined'' if r6_press else '''' }}{{ '', Human only G'' if r6_hu
+              else '''' }})'
+            entity_id: '{{ occupancy_helper }}'
+      - alias: 'Exit transition, EXITED P or BOTH: a held manual setting is dropped
+          (3.5)'
+        conditions:
+        - condition: template
+          value_template: '{{ not r6.ct and r6.v in [''X'', ''B''] and r6_snap.get(''p'')
+            == 1 and r6_snap.get(''m'') == 1 }}'
+        sequence:
+        - action: input_text.set_value
+          target:
+            entity_id: !input visit_snapshot
+          data:
+            value: '{{ {''p'': 1, ''m'': 0, ''l'': []} | to_json }}'
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'STORY READ T{{ r6.k }} (rev 44, Part 3.5): {{ n1_vword.get(r6.v,
+              r6.v) }} at an exit transition: the held manual setting is dropped (the
+              pause stays; a return lights by mode)'
+            entity_id: '{{ occupancy_helper }}'
+      default: []
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 7: an UNCLEAR child transition story
+    with nobody seen in P in W is INTO THE CHILD (3.2, D-PRN-197): the flag on and
+    the suite registered at the story''s level'
+  repeat:
+    for_each: '{{ (n1.fin | selectattr(''ct'') | selectattr(''v0'', ''eq'', ''U'')
+      | selectattr(''v'', ''eq'', ''I'') | rejectattr(''skip'') | list) if n1_kind
+      != ''other'' else [] }}'
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ in_child_helper | length > 0 }}'
+      then:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: !input in_child
+    - if:
+      - condition: template
+        value_template: '{{ not is_state(occupancy_helper, ''on'') }}'
+      then:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: !input occupancy_helper
+      - action: !input rank_guard_script
+        data:
+          select_entity: !input confidence_select
+          level: '{{ ''High'' if ((n1_sx.get(''q'', '''') | string) ~ ''--'')[:2]
+            == ''iH'' else (''Medium'' if (repeat.item.hu or ((n1_sx.get(''q'', '''')
+            | string) ~ ''--'')[:2] == ''iM'') else ''Low'') }}'
+          direct: false
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'STORY FINAL T{{ repeat.item.k }} (rev 44, Part 3.2): UNCLEAR with
+          nobody seen in P in W: INTO THE CHILD, In the child on'
+        entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 8: Human entry on the instant a
+    Human only G turns on, either direction (2.2)'
+  if:
+  - condition: template
+    value_template: '{{ n1_kind == ''g_on'' and he_cfg and trig_ent in he_g_list and
+      not is_state(human_entry, ''on'') and trigger.from_state is not none and trigger.from_state.state
+      == ''off'' }}'
+  then:
+  - action: input_boolean.turn_on
+    target:
+      entity_id: '{{ human_entry }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'HUMAN ENTRY ON (rev 44, Part 2.2): {{ trig_ent }} (tagged Human only)
+        turned on'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) THE TRANSITION READER, part 9: a story opens at a child transition
+    while P EMPTY is on: tell the lighting hanger which side it started on (3.5: the
+    held setting is restored at the child G only for a story that starts on the child
+    side)'
+  if:
+  - condition: template
+    value_template: '{{ n1_kind == ''g_on'' and n1.cg | length > 0 and stepped_into_child
+      | length > 0 and is_state(stepped_into_child, ''on'') }}'
+  then:
+  - event: area_occupancy_engine
+    event_data:
+      area: '{{ area_key }}'
+      kind: child_g
+      side: '{{ ''child'' if n1.cg == ''b'' else ''p'' }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'CHILD G (rev 44, Part 3.5): a story opened at T{{ n }} on the {{ ''child''
+        if n1.cg == ''b'' else ''P'' }} side while P EMPTY is on; child_g sent (side
+        {{ ''child'' if n1.cg == ''b'' else ''p'' }})'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'CHILD CLEAR (rev 28): clear In the child and the mark, as E11'
+  if:
+  - condition: trigger
+    id: cmd_child_clear
+  then:
+  - alias: In the child off (rev 28, first)
+    action: input_boolean.turn_off
+    target:
+      entity_id: !input in_child
+  - alias: Mark off
+    action: input_boolean.turn_off
+    target:
+      entity_id: !input stepped_into_child
+  - alias: Cancel the child hold limit
+    action: timer.cancel
+    target:
+      entity_id: !input child_limit_timer
+  - alias: 'rev 42 (NS-210) Q3 (c): a child clear is a declared RETURN: c, s and h
+      go, the pause (m, l) stays for the lighting hanger (the mark_off, or the resume
+      event below, reactivates)'
+    variables:
+      cc_sn: '{% if visit_snapshot | length > 0 %}{% set o = states(visit_snapshot)
+        | from_json({}) %}{{ o if o is mapping else {} }}{% else %}{{ {} }}{% endif
+        %}'
+      cc_has: '{{ cc_sn.get(''m'') is not none and cc_sn.get(''l'') is not none }}'
+  - alias: Snapshot reduced to the pause
+    action: input_text.set_value
+    target:
+      entity_id: !input visit_snapshot
+    data:
+      value: '{{ ({''p'': 1, ''m'': cc_sn.get(''m''), ''l'': cc_sn.get(''l'')} | to_json)
+        if cc_has else '''' }}'
+  - alias: 'rev 42 (NS-210) Q3 (c), v2 S1: the mark was already off AND the snapshot
+      holds h 1 (the hold), so the hanger gets no mark_off: tell it to reactivate
+      (never on a leftover pause of an earlier visit)'
+    if:
+    - condition: template
+      value_template: '{{ cc_sn.get(''h'') == 1 and not stepped }}'
+    then:
+    - alias: Event resume
+      event: area_occupancy_engine
+      event_data:
+        area: '{{ area_key }}'
+        kind: resume
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'CHILD CLEAR (rev 28): In the child was {{ "on" if in_child else "off"
+        }}, the mark was {{ "on" if stepped else "off" }}; both cleared; child hold
+        limit cancelled'
+      entity_id: '{{ occupancy_helper }}'
+- alias: Re-read the cleared state after a child clear (rev 28; other triggers keep
+    the values read above)
+  variables:
+    stepped: '{{ is_state(stepped_into_child, ''on'') if trigger.id == ''cmd_child_clear''
+      else stepped }}'
+    in_child: '{{ is_state(in_child_helper, ''on'') if trigger.id == ''cmd_child_clear''
+      else in_child }}'
+- alias: 'rev 41 (NS-208) HA voice and Alexa: what the command changed and the verdict
+    (D-PRN-228). Only the triggers voice_idle (a satellite of this area went from
+    responding to idle and stayed idle for the voice settle time) and alexa_heard
+    (an Echo of this area heard a call, then the Alexa settle time) compute anything;
+    every other trigger gets empty values'
+  variables:
+    vx_voice: '{{ trigger.id == ''voice_idle'' }}'
+    vx_alexa: '{{ trigger.id == ''alexa_heard'' }}'
+    vx_on: '{{ vx_voice or vx_alexa }}'
+    vx_doms: '[''light'', ''switch'', ''fan'', ''cover'', ''lock'', ''media_player'',
+      ''climate'', ''scene'', ''script'', ''input_boolean'', ''input_select'', ''input_number'',
+      ''input_button'', ''input_datetime'', ''input_text'', ''number'', ''select'',
+      ''button'', ''vacuum'', ''valve'', ''humidifier'', ''water_heater'', ''siren'',
+      ''alarm_control_panel'', ''timer'', ''todo'']'
+    vx_area: '{{ (area_id(occupancy_helper) or '''') if vx_on else '''' }}'
+    vx_area_ok: '{{ vx_area not in ['''', ''home_assistant''] }}'
+    vx_excl: '{% if vx_on %}{% set sd = device_id(trigger.entity_id) %}{% set own_dev
+      = device_entities(sd) if sd else [] %}{{ (own_dev + [occupancy_helper, confidence_select,
+      transition_story, last_action_helper, stepped_into_child, in_child_helper, visit_snapshot,
+      hold_timer, question_timer, courtesy_timer, quiet_timer, child_limit_timer,
+      sleepytime, light_first_flag, human_entry, rank_guard_e, courtesy_script_e,
+      lighting_script, prompt_display] + helpers_all + voice_exclude_l) | select(''string'')
+      | reject(''eq'', '''') | unique | list }}{% else %}{{ [] }}{% endif %}'
+    vx_pt: '{{ la.get(''pt'', 0) | int(0) if vx_voice else 0 }}'
+    vx_fam: '{{ vx_voice and vx_pt > 0 and la.get(''f'', 0) | int(0) >= vx_pt }}'
+    vx_ids: '{% set ns = namespace(l=[]) %}{% if vx_voice %}{% if trigger.from_state
+      is not none and trigger.from_state.context.id | length > 11 %}{% set ns.l =
+      ns.l + [trigger.from_state.context.id[-12:]] %}{% endif %}{% if trigger.to_state
+      is not none and trigger.to_state.context.id | length > 11 %}{% set ns.l = ns.l
+      + [trigger.to_state.context.id[-12:]] %}{% endif %}{% set ns.l = ns.l + la.get(''vc'',
+      []) %}{% endif %}{{ ns.l | unique | list }}'
+    vx_rep: '{% set ns = namespace(t=-1, v='''', rt='''') %}{% if vx_voice %}{% for
+      s in voice_intent_l %}{% if states[s] is not none and states[s].last_updated.timestamp()
+      >= ns.t %}{% set ns.t = states[s].last_updated.timestamp() %}{% set ns.v = states[s].state
+      | string %}{% set o = states[s].attributes.get(''intent_output'') %}{% set r
+      = o.response if (o is mapping and o.response is defined and o.response is mapping)
+      else {} %}{% set ns.rt = (r.response_type if r.response_type is defined else
+      states[s].attributes.get(''response_type'', '''')) | string %}{% endif %}{%
+      endfor %}{% endif %}{{ {''has'': voice_intent_l | count > 0, ''v'': ns.v, ''rt'':
+      ns.rt | lower, ''fresh'': ns.t >= vx_pt} }}'
+    vx_rep_n: '{{ (vx_rep.v | lower | replace(''’'', "''") | trim | regex_replace(''[
+      .!?,;:]+$'', '''')) if vx_voice else '''' }}'
+    vx_nu_n: '{% set ns = namespace(l=[]) %}{% for x in voice_nu %}{% set ns.l = ns.l
+      + [x | string | lower | replace(''’'', "''") | trim | regex_replace(''[ .!?,;:]+$'',
+      '''')] %}{% endfor %}{{ ns.l }}'
+    vx_stt: '{% set ns = namespace(t=-1, v='''') %}{% if vx_voice %}{% for s in voice_stt_l
+      %}{% if states[s] is not none and states[s].last_updated.timestamp() >= ns.t
+      %}{% set ns.t = states[s].last_updated.timestamp() %}{% set ns.v = states[s].state
+      | string %}{% endif %}{% endfor %}{% endif %}{{ {''has'': voice_stt_l | count
+      > 0, ''v'': ns.v} }}'
+    vx_stt_n: '{{ (vx_stt.v | lower | replace(''’'', "''") | trim | regex_replace(''[
+      .!?,;:]+$'', '''')) if vx_voice else '''' }}'
+    vx_bl_n: '{% set raw = states(voice_blocklist_e) if (vx_voice and voice_blocklist_e
+      | length > 0) else '''' %}{% set ns = namespace(l=[]) %}{% if raw | lower not
+      in ['''', ''unknown'', ''unavailable'', ''none''] %}{% for x in raw.split('','')
+      %}{% set t = x | lower | replace(''’'', "''") | trim | regex_replace(''[ .!?,;:]+$'',
+      '''') %}{% if t | length > 0 %}{% set ns.l = ns.l + [t] %}{% endif %}{% endfor
+      %}{% endif %}{{ ns.l }}'
+    vx_heard: '{% if vx_alexa %}{% set v = trigger.to_state.attributes.get(''last_called_timestamp'')
+      %}{% set f = v | float(0) %}{% if f > 100000000000 %}{{ f / 1000 }}{% elif f
+      > 100000000 %}{{ f }}{% else %}{{ as_timestamp(v, 0) | float(0) }}{% endif %}{%
+      else %}0{% endif %}'
+    vx_seen: '{{ trigger.to_state.last_updated.timestamp() if vx_alexa else 0 }}'
+    vx_lag: '{{ (vx_seen - vx_heard) if (vx_alexa and vx_heard > 0) else 0 }}'
+    vx_ex_area: '{{ (area_id(trigger.entity_id) or '''') if vx_alexa else '''' }}'
+    vx_why_no: '{% if not vx_on %}{% elif vx_voice %}{% if vx_pt <= 0 %}no processing
+      in this run (an announcement, or the satellite never reached processing){% elif
+      vx_fam %}a phrase family already handled this run{% elif vx_rep.has and vx_rep.fresh
+      and vx_rep.rt == ''error'' %}the house AI answered with an error{% elif vx_rep.has
+      and vx_rep_n in vx_nu_n %}not understood: the reply was "{{ vx_rep.v }}"{% elif
+      vx_stt.has and vx_stt_n in ['''', ''unknown'', ''unavailable'', ''none''] %}an
+      empty transcript{% elif vx_stt.has and vx_stt_n in vx_bl_n %}the transcript
+      "{{ vx_stt.v }}" is on the blocklist{% endif %}{% else %}{% if (trigger.to_state.attributes.get(''last_called'')
+      | string | lower) != ''true'' %}the Echo''s last_called is not true{% elif vx_ex_area
+      in ['''', ''home_assistant''] %}the Echo has no area or is in area home_assistant
+      (a group player is never this area''s Echo){% elif vx_heard <= 0 %}no readable
+      last_called_timestamp{% elif vx_lag > alexa_max_lag | float(30) %}stale arrival:
+      Home Assistant saw the call {{ vx_lag | round(1) }} s after the Echo heard it
+      (more than {{ alexa_max_lag }} s){% endif %}{% endif %}'
+    vx_changed: '{% set ns = namespace(d=[], c=[]) %}{% if vx_on and vx_why_no | length
+      == 0 %}{% if vx_voice %}{% for s in states if s.domain in vx_doms and s.entity_id
+      not in vx_excl and s.last_updated.timestamp() >= vx_pt %}{% if s.context.id
+      | length > 11 and s.context.id[-12:] in vx_ids %}{% set ns.d = ns.d + [s.entity_id]
+      %}{% elif s.context.parent_id is not none and s.context.parent_id | length >
+      11 and s.context.parent_id[-12:] in vx_ids %}{% set ns.c = ns.c + [s.entity_id]
+      %}{% endif %}{% endfor %}{% else %}{% for s in states if s.domain in vx_doms
+      and s.entity_id not in vx_excl and s.context.user_id is not none and s.context.parent_id
+      is none and (alexa_user_s | length == 0 or s.context.user_id == alexa_user_s)
+      and s.last_updated.timestamp() >= vx_heard - alexa_before_s | float(1) %}{%
+      set ns.d = ns.d + [s.entity_id] %}{% endfor %}{% endif %}{% endif %}{{ (ns.d
+      if ns.d | count > 0 else ns.c) | unique | list }}'
+    vx_in: '{% set ns = namespace(l=[]) %}{% if vx_area_ok %}{% for x in vx_changed
+      %}{% if area_id(x) == vx_area %}{% set ns.l = ns.l + [x] %}{% endif %}{% endfor
+      %}{% endif %}{{ ns.l }}'
+    vx_verdict: '{% if not vx_on or vx_why_no | length > 0 %}{% elif vx_changed |
+      count == 0 %}{{ ''medium'' if vx_voice else '''' }}{% elif vx_area_ok and vx_in
+      | count == vx_changed | count %}high{% else %}medium{% endif %}'
+    vx_act: '{{ ((''voice'' if vx_voice else ''alexa'') ~ ''_'' ~ vx_verdict) if vx_verdict
+      | length > 0 else '''' }}'
+    vx_first: '{{ (vx_changed[0] if vx_changed | count > 0 else trigger.entity_id)
+      if vx_verdict | length > 0 else '''' }}'
+    vx_count: '{{ vx_changed | count }}'
+    vx_why: '{% if not vx_on %}{% elif vx_why_no | length > 0 %}{{ vx_why_no }}{%
+      elif vx_changed | count == 0 %}{{ ''answered, nothing changed'' if vx_voice
+      else "the Echo heard a call but nothing changed through Alexa''s user (an Echo
+      gives Home Assistant no sign that it understood and answered)" }}{% else %}{{
+      vx_changed | count }} change(s): {{ vx_changed | join('', '') }} ({{ ''all in
+      this area'' if vx_verdict == ''high'' else ''not all in this area'' }}){% endif
+      %}'
+- alias: 'E13 SLEEPYTIME FROM THE AREA''S OWN LIGHT (rev 35, D-PRN-176; Q1 and Q2
+    2026-10-29): read what this trigger means for Sleepytime'
+  variables:
+    e13_light_trig: '{{ trigger.id == ''sl_change'' and trigger.to_state is not none
+      and trigger.from_state is not none and trigger.to_state.state in [''on'', ''off'']
+      and trigger.from_state.state != trigger.to_state.state }}'
+    e13_no_cause: '{{ e13_light_trig and trigger.to_state.context.parent_id is none
+      }}'
+    e13_outer: '{{ trigger.id in [''outer_on'', ''outer_off''] or (trigger.id == ''outer''
+      and trigger.to_state is not none and trigger.from_state is not none and trigger.to_state.context.parent_id
+      is none and trigger.from_state.state not in [''unavailable'', ''unknown''] and
+      trigger.to_state.state not in [''unavailable'', ''unknown''] and trig_ent not
+      in sleepytime_lights) }}'
+    e13_outer_off: '{{ e13_outer and (trigger.id == ''outer_off'' or (trigger.id ==
+      ''outer'' and trigger.to_state.state == ''off'')) }}'
+    e13_act_off: '{{ (e13_no_cause and trigger.to_state.state == ''off'') or e13_outer_off
+      }}'
+    e13_act_on: '{{ (e13_no_cause and trigger.to_state.state == ''on'') or (e13_outer
+      and not e13_outer_off) }}'
+    e13_reading: '{{ registered or busy or question_open }}'
+    e13_voice: '{% if voice_log_entity | length > 0 %}{{ state_attr(voice_log_entity,
+      ''last_called_summary'') or states(voice_log_entity) }}{% else %}{% endif %}'
+- alias: E13 act side and state side
+  choose:
+  - alias: E13 ACT, OFF -> Sleepytime on
+    conditions:
+    - condition: template
+      value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
+        and e13_act_off and not sleepy and e13_reading }}'
+    sequence:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: '{{ sleepytime }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E13 SLEEPYTIME ON (act): {{ trig_ent if e13_light_trig else ''outer
+          OFF press'' }} off with no Home Assistant cause in {{ mode_now }}{{ '';
+          last voice request: '' ~ e13_voice if e13_voice else '''' }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: E13 ACT, OFF ignored (empty, quiet area; Q1)
+    conditions:
+    - condition: template
+      value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
+        and e13_act_off and not sleepy and not e13_reading }}'
+    sequence:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E13 ignored: {{ trig_ent if e13_light_trig else ''outer OFF press''
+          }} off with no Home Assistant cause, but the area is empty and quiet (not
+          registered, no transition being read)'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: E13 ACT, ON -> Sleepytime off
+    conditions:
+    - condition: template
+      value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
+        and e13_act_on and sleepy }}'
+    sequence:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: '{{ sleepytime }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E13 SLEEPYTIME OFF (act): {{ trig_ent if e13_light_trig else ''outer
+          ON press'' }} on with no Home Assistant cause in {{ mode_now }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: E13 STATE -> Sleepytime on when a protected mode begins
+    conditions:
+    - condition: template
+      value_template: '{{ trigger.id == ''mode_change'' and sleep_from_light and has_sleepytime
+        and trigger.to_state is not none and trigger.from_state is not none and trigger.to_state.state
+        in protected_modes and trigger.from_state.state not in protected_modes and
+        registered and not sleepy and not stepped and sleepytime_lights | count >
+        0 and sleepytime_lights | select(''is_state'', ''on'') | list | count == 0
+        }}'
+    sequence:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: '{{ sleepytime }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E13 SLEEPYTIME ON (state): registered and dark (every Sleepytime
+          light off) as {{ trigger.to_state.state }} began'
+        entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 40 (NS-207) the action record (D-PRN-211): every accepted action is
+    written to this area''s Last action helper (k kind, c control, s side, t time,
+    u source, n count; the held press h, the voice context ids vc and the processing
+    time pt are kept; f marks a phrase family run; rev 41 adds the kinds voice_high,
+    voice_medium, alexa_high, alexa_medium) and appended as one line to the long-term
+    file, which lists every changed entity'
+  variables:
+    ctx_ok: '{{ trigger.id == ''outer'' and trigger.to_state is not none and trigger.from_state
+      is not none and trigger.from_state.state not in [''unavailable'', ''unknown'']
+      and trigger.to_state.state not in [''unavailable'', ''unknown''] }}'
+    act_outer: '{{ ({''outside'': ''outer'', ''person'': ''light_person'', ''voice'':
+      ''light_voice''}[src] ~ ''_'' ~ (''off'' if trigger.to_state.state == ''off''
+      else ''on'')) if (ctx_ok and src != ''auto'') else '''' }}'
+    act_base: '{{ {''human_inner'': ''inner'', ''cmd_human'': ''human'', ''cmd_child_clear'':
+      ''child_clear'', ''cmd_im_here'': ''im_here'', ''cmd_medium'': ''medium'', ''cmd_resume'':
+      ''resume'', ''resume_auto'': ''resume'', ''outer_on'': ''outer_on'', ''outer_off'':
+      ''outer_off'', ''answered'': ''answer'', ''voice_idle'': vx_act, ''alexa_heard'':
+      vx_act}.get(trigger.id | string, act_outer) }}'
+    act_kind: '{{ act_base ~ (''_ignored'' if (courtesy_active and act_base in [''outer_on'',
+      ''outer_off'', ''outer_on'', ''outer_off'']) else '''') }}'
+    act_control: '{{ (vx_first if vx_first else (trigger.entity_id if trigger.entity_id
+      is defined else (trigger.alias if (trigger.alias is defined and trigger.alias)
+      else (trigger.device_id ~ '':'' ~ trigger.subtype if trigger.device_id is defined
+      else (trigger.event.data.device_ieee if (trigger.event is defined and trigger.event.data
+      is defined and trigger.event.data.device_ieee is defined) else trigger.id)))))
+      | string | truncate(44, true, '''') }}'
+    act_side: '{{ ''outer'' if act_base.startswith(''outer'') or act_base.startswith(''light_'')
+      else (''child'' if act_base == ''child_clear'' else ('''' if act_base == ''answer''
+      else ''inner'')) }}'
+    act_u: '{{ {''cmd_human'': ''voice'', ''cmd_child_clear'': ''voice'', ''cmd_im_here'':
+      ''voice'', ''cmd_medium'': ''voice'', ''cmd_resume'': ''voice'', ''answered'':
+      ''script'', ''voice_idle'': ''voice'', ''alexa_heard'': ''alexa''}.get(trigger.id
+      | string, {''outside'': ''ext'', ''person'': ''ha'', ''voice'': ''voice'', ''auto'':
+      ''auto''}[src]) }}'
+    act_src_word: '{{ {''ext'': ''from outside HA'', ''ha'': ''a person through HA'',
+      ''voice'': ''HA voice'', ''auto'': ''an HA automation'', ''script'': ''the courtesy
+      call script'', ''alexa'': ''Alexa through HA''}[act_u] }}'
+    act_n: '{{ vx_count if vx_verdict | length > 0 else 0 }}'
+    act_family: '{{ act_base in [''human'', ''child_clear'', ''im_here'', ''medium'',
+      ''resume''] }}'
+    act_control_all: '{{ vx_changed | join('', '') if (vx_verdict | length > 0 and
+      vx_changed | count > 0) else act_control }}'
+    act_line: '{{ now().strftime(''%Y-%m-%d %H:%M:%S'') }} | {{ area_key }} | {{ act_kind
+      }} | {{ act_control_all }} | {{ act_side }} | {{ act_src_word }}'
+- if:
+  - condition: template
+    value_template: '{{ act_base | length > 0 and trigger.id != ''voice_ctx'' }}'
+  then:
+  - alias: 'Last action helper: the last accepted action (the held press and the voice
+      context ids stay)'
+    action: input_text.set_value
+    target:
+      entity_id: !input last_action_helper
+    data:
+      value: '{{ ((states(last_action_helper) | from_json({})) | combine({''k'': act_kind,
+        ''c'': act_control, ''s'': act_side, ''t'': now_ts, ''u'': act_u}, ({''n'':
+        act_n} if (vx_on or la.get(''n'') is not none) else {}), ({''f'': now_ts}
+        if act_family else {}))) | to_json }}'
+  - alias: 'Long-term file: one line per action (File integration notify entity; empty
+      = off)'
+    if:
+    - condition: template
+      value_template: '{{ action_log_notify | length > 0 }}'
+    then:
+    - action: notify.send_message
+      continue_on_error: true
+      target:
+        entity_id: !input action_log_notify
+      data:
+        message: '{{ act_line }}'
+- choose:
+  - alias: 'VOICE CONTEXT (rev 40, NS-207): a state change of this area''s voice satellite:
+      keep the last three context ids so that a light change made by HA voice (no
+      user, no parent, the same context id) is recognised and is not an outer press'
+    conditions:
+    - condition: trigger
+      id: voice_ctx
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ trigger.to_state is not none and trigger.to_state.context.id
+          | length > 11 and trigger.to_state.context.id[-12:] not in la.get(''vc'',
+          []) }}'
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input last_action_helper
+        data:
+          value: '{{ ((states(last_action_helper) | from_json({})) | combine({''vc'':
+            ((states(last_action_helper) | from_json({})).get(''vc'', []) + [trigger.to_state.context.id[-12:]])[-3:]}))
+            | to_json }}'
+    - alias: 'rev 41 (NS-208): the satellite''s run: processing records its time (pt);
+        responding that did not come from processing (an announcement) zeroes it.
+        voice_idle counts a run only with pt > 0'
+      if:
+      - condition: template
+        value_template: '{{ trigger.to_state is not none and trigger.from_state is
+          not none and trigger.from_state.state != trigger.to_state.state and (trigger.to_state.state
+          == ''processing'' or (trigger.to_state.state == ''responding'' and trigger.from_state.state
+          != ''processing'')) }}'
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input last_action_helper
+        data:
+          value: '{{ ((states(last_action_helper) | from_json({})) | combine({''pt'':
+            (trigger.to_state.last_changed.timestamp() | int(0)) if trigger.to_state.state
+            == ''processing'' else 0})) | to_json }}'
+  - alias: E8 MOVE-IN (I'm here; E6 when a courtesy call is running)
+    conditions:
+    - condition: trigger
+      id:
+      - cmd_im_here
+    sequence:
+    - alias: 'E6: a courtesy call is running -> "I''m here" answers it: the call ends
+        and every instance it covered is kept (rev 44, as revision 43: the declared
+        move-in)'
+      if:
+      - condition: template
+        value_template: '{{ courtesy_active }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input courtesy_timer
+      - action: input_text.set_value
+        target:
+          entity_id: !input transition_story
+        data:
+          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
+            if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
+            | rejectattr(''0'', ''in'', [''cc'', ''cs'', ''nw'']) | list) | to_json
+            }}'
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E6 courtesy call answered by "I''m here": timer cancelled, every
+            instance kept, MOVE-IN follows'
+          entity_id: '{{ occupancy_helper }}'
+    - alias: 'Step 2: restore every automation helper of the area to on'
+      action: input_boolean.turn_on
+      target:
+        entity_id: '{{ helpers_all }}'
+    - alias: 'Step 2: release actions (e.g. take this area''s satellite off the person-mute
+        list)'
+      sequence: !input checkout_release_actions
+    - alias: 'Step 3: record the move-in time (mv) BEFORE the occupancy helper turns
+        on'
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
+          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list)
+          | combine({''mv'': now_ts}) | to_json }}'
+    - alias: Occupancy on
+      action: input_boolean.turn_on
+      target:
+        entity_id: !input occupancy_helper
+    - alias: Guard raise High
+      action: !input rank_guard_script
+      data:
+        select_entity: !input confidence_select
+        level: High
+        direct: false
+    - alias: Event moved_in
+      event: area_occupancy_engine
+      event_data:
+        area: '{{ area_key }}'
+        kind: moved_in
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E8 MOVE-IN (I''m here, rev 44): automation helpers back on, occupancy
+          on, High (no watch at High); moved_in sent. Sleepytime untouched ({{ states(sleepytime)
+          }}); P EMPTY and the manual dark are handled at the end of the run (a High
+          action: the pause ends with the held setting restored, 3.5)'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: 'E6 THE COURTESY CALL IS ANSWERED (rev 44, Part 4.3): the running call
+      covers one or more held answers (the story helper key cc: p = P''s watch or
+      P''s checkout path, n = the night watch, c = the child''s watch, t = the take-back;
+      upper case = answered). Each is kept only by an answer from its own space: an
+      action, or a P sensor or a W-only sensor, answers p and t; an action answers
+      n (the night call is dark and takes no sensor); the child''s own X answers c.
+      When every instance is answered the call ends; otherwise it runs to its end
+      (E7)'
+    conditions:
+    - condition: trigger
+      id:
+      - answered
+      - human_inner
+      - cmd_human
+      - cmd_child_clear
+      - cmd_medium
+      - resume_auto
+      - cmd_resume
+      - voice_idle
+      - alexa_heard
+      - m_on
+      - w_on
+      - x_on_1
+      - x_on_2
+      - x_on_3
+      - x_on_4
+    - condition: template
+      value_template: '{{ courtesy_active }}'
+    - condition: template
+      value_template: '{{ not vx_on or vx_verdict in [''high'', ''medium''] }}'
+    - condition: template
+      value_template: '{{ (states(transition_story) | from_json({})).get(''cc'', '''')
+        | string | length > 0 }}'
+    sequence:
+    - alias: E6 what answered, and from which space
+      variables:
+        a6_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
+          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list)
+          }}'
+        a6_ans: '{{ ''human'' if (trigger.id in [''human_inner'', ''cmd_human'', ''cmd_child_clear'',
+          ''resume_auto'', ''cmd_resume''] or (vx_on and vx_verdict == ''high''))
+          else (''medium'' if (trigger.id == ''cmd_medium'' or (vx_on and vx_verdict
+          == ''medium'')) else ''witness'') }}'
+        a6_who: '{{ (trigger.event.data.sensor | default('''')) if trigger.id == ''answered''
+          else (trig_ent if n1_kind in [''m_on'', ''w_on'', ''x_on''] else trigger.id)
+          }}'
+    - variables:
+        a6_space: '{{ ''c'' if a6_who in child_x_all else (''x'' if (a6_who in (slot_x
+          | sum(start=[])) and a6_who not in child_x_all) else ''p'') }}'
+        a6_cc: '{{ a6_sx.get(''cc'', '''') | string }}'
+    - variables:
+        a6_new: '{% set z = namespace(s='''') %}{% for ch in a6_cc %}{% if ch == ch
+          | upper %}{% set z.s = z.s ~ ch %}{% elif ch == ''c'' and a6_space == ''c''
+          %}{% set z.s = z.s ~ ''C'' %}{% elif ch in [''p'', ''t''] and a6_space ==
+          ''p'' %}{% set z.s = z.s ~ (ch | upper) %}{% elif ch == ''n'' and a6_ans
+          in [''human'', ''medium''] %}{% set z.s = z.s ~ ''N'' %}{% else %}{% set
+          z.s = z.s ~ ch %}{% endif %}{% endfor %}{{ z.s }}'
+    - variables:
+        a6_done: '{{ a6_new | length > 0 and a6_new == a6_new | upper }}'
+        a6_took: '{% set z = namespace(s='''') %}{% for i in range(a6_cc | length)
+          %}{% if a6_cc[i] != a6_new[i] %}{% set z.s = z.s ~ a6_new[i] %}{% endif
+          %}{% endfor %}{{ z.s }}'
+    - alias: 'E6 the answer keeps P (p, t, n): occupancy on if it was not (the take-back
+        answered = registered, D-PRN-267) at the answer''s level (an action High or
+        Medium, a sensor Low); a registered area is raised by an action'
+      if:
+      - condition: template
+        value_template: '{{ a6_took | select(''in'', [''P'', ''T'', ''N'']) | list
+          | count > 0 }}'
+      then:
+      - if:
+        - condition: template
+          value_template: '{{ not is_state(occupancy_helper, ''on'') }}'
+        then:
+        - action: input_boolean.turn_on
+          target:
+            entity_id: !input occupancy_helper
+      - action: !input rank_guard_script
+        data:
+          select_entity: !input confidence_select
+          level: '{{ {''human'': ''High'', ''medium'': ''Medium''}.get(a6_ans, ''Low'')
+            }}'
+          direct: false
+    - alias: E6 write the answered instances (the call ends when all are answered)
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{{ (dict(a6_sx.items() | rejectattr(''0'', ''in'', [''cc'', ''nw''])
+          | list) | combine({} if a6_done else {''cc'': a6_new}) | combine({''nw'':
+          1} if (a6_sx.get(''nw'', 0) | int(0) == 1 and ''N'' not in a6_took) else
+          {})) | to_json }}'
+    - alias: 'E6 an answer from P (p, t, n) is someone in P: P EMPTY off if it is
+        on (the held setting stays for the lighting hanger, L6)'
+      if:
+      - condition: template
+        value_template: '{{ a6_took | select(''in'', [''P'', ''T'', ''N'']) | list
+          | count > 0 and stepped_into_child | length > 0 and is_state(stepped_into_child,
+          ''on'') }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: !input stepped_into_child
+    - if:
+      - condition: template
+        value_template: '{{ a6_done }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input courtesy_timer
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E6 (rev 44, Part 4.3): {{ a6_who }} ({{ a6_ans }}, space {{ a6_space
+          }}) answered {{ a6_took if a6_took | length > 0 else ''nothing new'' }}
+          of the call {{ a6_cc }}; {{ ''every instance answered: the call ends, each
+          answered watch restarts'' if a6_done else ''the call runs on for '' ~ (a6_new
+          | select(''in'', [''p'', ''n'', ''c'', ''t'']) | join) }}; level {{ states(confidence_select)
+          }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: 'E6 ignored: answered event with no courtesy call running'
+    conditions:
+    - condition: trigger
+      id:
+      - answered
+    - condition: template
+      value_template: '{{ not courtesy_active }}'
+    sequence:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E6 answered event from {{ trigger.event.data.sensor | default(''?'')
+          }} ignored: the courtesy timer is not running'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: 'E7 THE COURTESY CALL RUNS OUT (rev 44, Part 4.3): only the unanswered
+      instances clear. c: In the child off. n (the night watch): Sleepytime off, checkout,
+      then the front desk wake actions. p: with a child flag still held, P EMPTY (quiet
+      decides, with nobody in P); with none, checkout. t: Light First''s light is
+      taken back (take_back), Human entry off. Checkout happens only when no answer
+      is held (R7). Sleepytime on keeps P (as revision 43''s E7 KEEP)'
+    conditions:
+    - condition: trigger
+      id:
+      - courtesy_done
+    sequence:
+    - alias: E7 read the call and the board now
+      variables:
+        c7_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
+          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list)
+          }}'
+        last_witness: '{% set s = expand(m_sensors) | sort(attribute=''last_changed'')
+          | last %}{{ (s.entity_id ~ '' at '' ~ as_local(s.last_changed).strftime(''%H:%M:%S''))
+          if s else ''none'' }}'
+    - variables:
+        c7_cc: '{{ c7_sx.get(''cc'', '''') | string }}'
+        c7_flag: '{{ in_child_helper | length > 0 and is_state(in_child_helper, ''on'')
+          }}'
+    - variables:
+        c7_un_p: '{{ ''p'' in c7_cc }}'
+        c7_un_n: '{{ ''n'' in c7_cc }}'
+        c7_un_c: '{{ ''c'' in c7_cc and c7_flag }}'
+        c7_un_t: '{{ ''t'' in c7_cc }}'
+    - variables:
+        c7_flag_after: '{{ c7_flag and not c7_un_c }}'
+        c7_keep_sleepy: '{{ c7_un_p and sleepy }}'
+    - variables:
+        c7_checkout: '{{ registered and not c7_flag_after and ((c7_un_p and not sleepy)
+          or c7_un_n or (c7_un_c and stepped)) }}'
+        c7_to_quiet: '{{ registered and c7_flag_after and c7_un_p and not sleepy and
+          not stepped }}'
+    - alias: E7 the call is over (cc cleared; a cleared P with a child flag goes to
+        quiet as nobody in P)
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{{ (dict(c7_sx.items() | rejectattr(''0'', ''in'', [''cc'', ''nw''])
+          | list) | combine({''q'': ''x-00''} if c7_to_quiet else {})) | to_json }}'
+    - if:
+      - condition: template
+        value_template: '{{ c7_un_c }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: !input in_child
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E7 (rev 44): the child''s watch call was not answered from the
+            child: In the child off'
+          entity_id: '{{ occupancy_helper }}'
+    - if:
+      - condition: template
+        value_template: '{{ c7_un_t }}'
+      then:
+      - event: area_occupancy_engine
+        event_data:
+          area: '{{ area_key }}'
+          kind: take_back
+      - if:
+        - condition: template
+          value_template: '{{ he_cfg and is_state(human_entry, ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ human_entry }}'
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E7 (rev 44, Part 3.3 e): the take-back call was not answered:
+            take_back sent (Light First''s light goes off), Human entry off; P stays
+            unregistered'
+          entity_id: '{{ occupancy_helper }}'
+    - if:
+      - condition: template
+        value_template: '{{ c7_un_n and not c7_flag_after and has_sleepytime and is_state(sleepytime,
+          ''on'') }}'
+      then:
+      - alias: Sleepytime off (the night watch's call was not answered)
+        action: input_boolean.turn_off
+        target:
+          entity_id: '{{ sleepytime }}'
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E7 NIGHT WATCH CALL UNANSWERED (rev 44): Sleepytime off, then
+            the checkout below, then the front desk wake actions'
+          entity_id: '{{ occupancy_helper }}'
+    - if:
+      - condition: template
+        value_template: '{{ c7_keep_sleepy }}'
+      then:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E7 KEEP (rev 44): Sleepytime is on, P is kept, no checkout'
+          entity_id: '{{ occupancy_helper }}'
+    - if:
+      - condition: template
+        value_template: '{{ c7_to_quiet }}'
+      then:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E7 (rev 44): P''s watch call was not answered and a child flag
+            is held: nobody in P, P decides at quiet (P EMPTY, no checkout)'
+          entity_id: '{{ occupancy_helper }}'
+    - if:
+      - condition: template
+        value_template: '{{ c7_checkout }}'
+      then:
+      - alias: 'E7 step 1: restore every automation helper of the area to on'
+        action: input_boolean.turn_on
+        target:
+          entity_id: '{{ helpers_all }}'
+      - alias: 'E7 step 1: release actions (e.g. take this area''s satellite off the
+          person-mute list)'
+        sequence: !input checkout_release_actions
+      - alias: 'Occupancy off FIRST (rev 44: the lighting hanger''s L6 then ignores
+          the P EMPTY change below, so no relight at checkout)'
+        action: input_boolean.turn_off
+        target:
+          entity_id: !input occupancy_helper
+      - alias: Guard DIRECT None
+        action: !input rank_guard_script
+        data:
+          select_entity: !input confidence_select
+          level: None
+          direct: true
+      - alias: 'rev 44: the pause snapshot is cleared, then P EMPTY goes off; the
+          lights stay off'
+        if:
+        - condition: template
+          value_template: '{{ visit_snapshot | length > 0 and states(visit_snapshot)
+            | length > 0 }}'
+        then:
+        - action: input_text.set_value
+          target:
+            entity_id: !input visit_snapshot
+          data:
+            value: ''
+      - alias: 'rev 44: P EMPTY off and In the child off at checkout'
+        if:
+        - condition: template
+          value_template: '{{ stepped_into_child | length > 0 }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: !input stepped_into_child
+      - if:
+        - condition: template
+          value_template: '{{ in_child_helper | length > 0 }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: !input in_child
+      - alias: 'E7 step 2: P''s watch and the child''s watch stop'
+        action: timer.cancel
+        target:
+          entity_id: !input quiet_timer
+      - if:
+        - condition: template
+          value_template: '{{ child_limit_timer | length > 0 }}'
+        then:
+        - action: timer.cancel
+          target:
+            entity_id: !input child_limit_timer
+      - alias: Human entry off at checkout (2.2)
+        if:
+        - condition: template
+          value_template: '{{ he_cfg and is_state(human_entry, ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ human_entry }}'
+      - alias: 'rev 44: the quiet record, the manual dark, the night watch and the
+          call requests end at checkout (open story slots stay: a story in progress
+          is still read)'
+        action: input_text.set_value
+        target:
+          entity_id: !input transition_story
+        data:
+          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
+            if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
+            | rejectattr(''0'', ''in'', [''q'', ''md'', ''nw'', ''cc'', ''cs'', ''pp''])
+            | list) | to_json }}'
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E7 CHECKED OUT (rev 44): the call {{ c7_cc }} ran out ({{ ''P''
+            if c7_un_p else '''' }}{{ '' night'' if c7_un_n else '''' }}{{ '' child''
+            if c7_un_c else '''' }} unanswered) and no answer is held; last witness
+            {{ last_witness }}'
+          entity_id: '{{ occupancy_helper }}'
+      - alias: after the checkout the front desk wake actions run (only after an unanswered
+          night watch call), so they see the area empty
+        if:
+        - condition: template
+          value_template: '{{ c7_un_n }}'
+        then:
+        - alias: Front desk wake actions
+          sequence: !input front_desk_wake_actions
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'E7 FRONT DESK WAKE ACTIONS (rev 44): ran after the checkout'
+            entity_id: '{{ occupancy_helper }}'
+  - alias: E8 OTHER HUMAN-ONLY ACTION (no courtesy call running)
+    conditions:
+    - condition: trigger
+      id:
+      - human_inner
+      - cmd_human
+      - cmd_child_clear
+      - resume_auto
+      - cmd_resume
+      - voice_idle
+      - alexa_heard
+    - condition: template
+      value_template: '{{ not courtesy_active }}'
+    - condition: template
+      value_template: '{{ not vx_on or vx_verdict == ''high'' }}'
+    sequence:
+    - alias: Occupancy on
+      action: input_boolean.turn_on
+      target:
+        entity_id: !input occupancy_helper
+    - alias: Guard raise High
+      action: !input rank_guard_script
+      data:
+        select_entity: !input confidence_select
+        level: High
+        direct: false
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E8 HUMAN-ONLY ACTION (rev 44, Part 5.1; {{ trigger.id }}{{ ", "
+          ~ vx_why if vx_on else "" }}): occupancy on, High (no watch at High); stories
+          in progress are not touched; P EMPTY and the manual dark are handled at
+          the end of the run'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: E8 MEDIUM COMMAND (no courtesy call running)
+    conditions:
+    - condition: trigger
+      id:
+      - cmd_medium
+      - voice_idle
+      - alexa_heard
+    - condition: template
+      value_template: '{{ not courtesy_active }}'
+    - condition: template
+      value_template: '{{ not vx_on or vx_verdict == ''medium'' }}'
+    sequence:
+    - choose:
+      - alias: E8 MEDIUM, registered -> raise to Medium (P's watch restarts at the
+          end of the run)
+        conditions:
+        - condition: template
+          value_template: '{{ registered }}'
+        sequence:
+        - alias: Guard raise Medium
+          action: !input rank_guard_script
+          data:
+            select_entity: !input confidence_select
+            level: Medium
+            direct: false
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'E8 MEDIUM (rev 44, Part 5.2){{ " (" ~ vx_why ~ ")" if vx_on
+              else "" }}: registered; level now {{ states(confidence_select) }}'
+            entity_id: '{{ occupancy_helper }}'
+      default:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E8 MEDIUM (rev 44){{ " (" ~ vx_why ~ ")" if vx_on else "" }} ignored:
+            unregistered (a Medium never registers an empty area, Part 5.2)'
+          entity_id: '{{ occupancy_helper }}'
+  - alias: 'E8 HUMAN ONLY SENSOR (rev 44, Part 5.2): a sensor tagged Human only (in
+      Human only sensors) that is an M or a W-only M sees someone: a Medium action;
+      in a registered area Low is raised to Medium (it never registers an empty area)'
+    conditions:
+    - condition: trigger
+      id:
+      - m_on
+      - w_on
+    - condition: template
+      value_template: '{{ trig_ent in he_g_list and not n1_merge and registered and
+        not courtesy_active }}'
+    sequence:
+    - action: !input rank_guard_script
+      data:
+        select_entity: !input confidence_select
+        level: Medium
+        direct: false
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E8 HUMAN ONLY SENSOR (rev 44, Part 5.2): {{ trig_ent }} saw someone;
+          level now {{ states(confidence_select) }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: 'E8 OUTER SWITCH PRESS (rev 44, Part 5.3, D-PRN-274): the press joins its
+      transition''s story: the open story of an exit transition (window or W), the
+      latest if several; a press with no open story is held as pending (story helper
+      key pp, the press time, negative for ON) for a G that opens a story within the
+      look-back, and registers Low in an area at None or Low. At the story''s end:
+      ENDED IN P = High; went beyond with an OFF = the manual dark'
+    conditions:
+    - condition: trigger
+      id:
+      - outer
+      - outer_on
+      - outer_off
+    sequence:
+    - alias: 'E8 outer: a physical press or a person in the app? (no parent context,
+        neither state unavailable/unknown)'
+      variables:
+        outer_physical: '{{ trigger.id in [''outer_on'', ''outer_off''] or (trigger.to_state
+          is not none and trigger.from_state is not none and src == ''outside'' and
+          trigger.from_state.state not in [''unavailable'', ''unknown''] and trigger.to_state.state
+          not in [''unavailable'', ''unknown'']) }}'
+        outer_off: '{{ trigger.id == ''outer_off'' or (trigger.id == ''outer'' and
+          trigger.to_state is not none and trigger.to_state.state == ''off'') }}'
+        outer_name: '{{ trig_ent if trig_ent else (trigger.alias if trigger.alias
+          is defined and trigger.alias else trigger.id) }}'
+    - choose:
+      - alias: E8 outer ignored (caused by an automation or script, or unavailable)
+        conditions:
+        - condition: template
+          value_template: '{{ not outer_physical }}'
+        sequence:
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'E8 outer ignored: {{ trig_ent }} changed with a parent context
+              (an automation or script), by a person through Home Assistant, by Home
+              Assistant voice (source {{ src }}), or from/to unavailable; not an outer
+              press'
+            entity_id: '{{ occupancy_helper }}'
+      - alias: E8 outer ignored (courtesy call running)
+        conditions:
+        - condition: template
+          value_template: '{{ courtesy_active }}'
+        sequence:
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'E8 outer ignored: {{ outer_name }} pressed while a courtesy
+              call is running'
+            entity_id: '{{ occupancy_helper }}'
+      default:
+      - alias: 'E8 OUTER: the open story of an exit transition (the latest first G)'
+        variables:
+          o8_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
+            if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
+            | list) }}'
+      - variables:
+          o8_k: '{% set z = namespace(k='''', t=0) %}{% for k, s in o8_sx.items()
+            if k in [''1'', ''2'', ''3'', ''4''] and (k | int) in normal_slots and
+            (s[2] | float) > z.t %}{% set z.k = k %}{% set z.t = s[2] | float %}{%
+            endfor %}{{ z.k }}'
+          o8_bit: '{{ 64 if outer_off else 128 }}'
+      - choose:
+        - alias: E8 OUTER JOINS THE STORY at that transition (the read at its end
+            decides)
+          conditions:
+          - condition: template
+            value_template: '{{ o8_k | length > 0 }}'
+          sequence:
+          - variables:
+              o8_s: '{{ o8_sx[o8_k] }}'
+          - action: input_text.set_value
+            target:
+              entity_id: !input transition_story
+            data:
+              value: '{% set b = o8_s[6] | int(0) %}{% set b = b - (b // 64 % 4) *
+                64 + o8_bit %}{{ o8_sx | combine({o8_k: o8_s[:6] + [b] + o8_s[7:]})
+                | to_json }}'
+          - action: logbook.log
+            data:
+              name: '{{ log_name }}'
+              message: 'E8 OUTER SWITCH (rev 44, Part 5.3): {{ outer_name }} pressed
+                {{ "OFF" if outer_off else "ON" }}; joined the story at T{{ o8_k }}
+                ({{ ''window open'' if o8_s[0] == ''r'' else ''read '' ~ n1_vword.get(o8_s[7],
+                o8_s[7]) ~ '', W open'' }}): ENDED IN P makes it High at quiet{{ '';
+                went beyond with this OFF = the manual dark'' if outer_off else ''''
+                }}'
+              entity_id: '{{ occupancy_helper }}'
+        default:
+        - alias: 'E8 OUTER, no story: held as pending for a G within the look-back;
+            Low when the area was None or Low'
+          action: input_text.set_value
+          target:
+            entity_id: !input transition_story
+          data:
+            value: '{{ o8_sx | combine({''pp'': (now_ts if outer_off else 0 - now_ts)})
+              | to_json }}'
+        - if:
+          - condition: template
+            value_template: '{{ level_rank <= 1 }}'
+          then:
+          - alias: Occupancy on
+            action: input_boolean.turn_on
+            target:
+              entity_id: !input occupancy_helper
+          - alias: Guard raise Low
+            action: !input rank_guard_script
+            data:
+              select_entity: !input confidence_select
+              level: Low
+              direct: false
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'E8 OUTER SWITCH (rev 44, Part 5.3): {{ outer_name }} pressed
+              {{ "OFF" if outer_off else "ON" }} with no open story at an exit transition:
+              Low{{ '' (the area was None or Low)'' if level_rank <= 1 else '' not
+              needed (already '' ~ states(confidence_select) ~ '')'' }}; held for
+              a G that opens a story within {{ lookback_s }} s'
+            entity_id: '{{ occupancy_helper }}'
+  - alias: E8 LIGHTS OUT ON (Sleepytime off -> on)
+    conditions:
+    - condition: trigger
+      id:
+      - sleep_on
+    sequence:
+    - alias: Occupancy on
+      action: input_boolean.turn_on
+      target:
+        entity_id: !input occupancy_helper
+    - alias: Guard raise High
+      action: !input rank_guard_script
+      data:
+        select_entity: !input confidence_select
+        level: High
+        direct: false
+    - alias: 'E8 a running courtesy call ends (every instance kept: a person turned
+        Lights out on)'
+      if:
+      - condition: template
+        value_template: '{{ courtesy_active }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input courtesy_timer
+      - action: input_text.set_value
+        target:
+          entity_id: !input transition_story
+        data:
+          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
+            if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
+            | rejectattr(''0'', ''in'', [''cc'', ''cs'']) | list) | to_json }}'
+    - alias: E8 In the child -> pause the child's watch (the flag stays)
+      if:
+      - condition: template
+        value_template: '{{ in_child and child_limit_timer | length > 0 }}'
+      then:
+      - action: timer.pause
+        target:
+          entity_id: !input child_limit_timer
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E8 LIGHTS OUT ON (rev 44): occupancy on, High (no watch at High),
+          courtesy call {{ "cancelled (was running)" if courtesy_active else "none"
+          }}{{ ", the child''s watch paused" if in_child else "" }}; stories in progress
+          are not touched'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: E8 LIGHTS OUT OFF (Sleepytime on -> off)
+    conditions:
+    - condition: trigger
+      id:
+      - sleep_off
+    sequence:
+    - alias: 'rev 44: Sleepytime off ends the night watch (P''s watch goes back to
+        its level at the end of the run); a person turning Sleepytime off while a
+        courtesy call runs answers it (no parent context, as revision 43): the call
+        ends, every instance kept'
+      variables:
+        lo_person: '{{ trigger.to_state is not none and trigger.to_state.context.parent_id
+          is none }}'
+    - action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
+          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'',
+          ''in'', ([''nw'', ''cc'', ''cs''] if (courtesy_active and lo_person) else
+          [''nw''])) | list) | to_json }}'
+    - if:
+      - condition: template
+        value_template: '{{ courtesy_active and lo_person }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input courtesy_timer
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E8 LIGHTS OUT OFF (rev 44): Sleepytime turned off by a person
+            while a courtesy call was running: answered, the call ends, the area is
+            kept; level {{ states(confidence_select) }}'
+          entity_id: '{{ occupancy_helper }}'
+    - choose:
+      - alias: 'E8 LIGHTS OUT OFF while In the child: resume the child''s watch'
+        conditions:
+        - condition: template
+          value_template: '{{ in_child and child_limit_timer | length > 0 }}'
+        sequence:
+        - choose:
+          - alias: E8 watch paused -> resume it (start with no duration)
+            conditions:
+            - condition: template
+              value_template: '{{ child_limit_state == ''paused'' }}'
+            sequence:
+            - action: timer.start
+              target:
+                entity_id: !input child_limit_timer
+          - alias: E8 watch idle -> start it with the child transition's limit
+            conditions:
+            - condition: template
+              value_template: '{{ child_limit_state == ''idle'' }}'
+            sequence:
+            - action: timer.start
+              target:
+                entity_id: !input child_limit_timer
+              data:
+                duration: '{{ n1_child_dur }}'
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'E8 LIGHTS OUT OFF: In the child; the child''s watch was {{ child_limit_state
+              }} -> running again'
+            entity_id: '{{ occupancy_helper }}'
+      default:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E8 LIGHTS OUT OFF: not in the child, nothing to resume'
+          entity_id: '{{ occupancy_helper }}'
+  - alias: 'P''S WATCH RUNS OUT (rev 44, Part 4; was E9 and E14): the Quiet timer
+      is P''s watch clock (Low, Medium, or the night limit while the night watch holds).
+      It asks for the courtesy call (p, or n for the night watch) at the end of the
+      run; a call already running takes it in (instances running out together share
+      one call)'
+    conditions:
+    - condition: trigger
+      id:
+      - quiet_done
+    sequence:
+    - variables:
+        w9_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
+          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list)
+          }}'
+    - variables:
+        w9_nw: '{{ w9_sx.get(''nw'', 0) | int(0) == 1 }}'
+    - choose:
+      - alias: 'P''s watch ran out: registered, P EMPTY off, below High (or the night
+          watch)'
+        conditions:
+        - condition: template
+          value_template: '{{ registered and not stepped and (level_rank in [1, 2]
+            or w9_nw) }}'
+        sequence:
+        - action: input_text.set_value
+          target:
+            entity_id: !input transition_story
+          data:
+            value: '{{ w9_sx | combine({''cs'': (w9_sx.get(''cs'', '''') | string)
+              ~ (''n'' if w9_nw else ''p'')}) | to_json }}'
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'P''S WATCH RAN OUT (rev 44, Part 4.3): {{ ''the night watch
+              ('' ~ watch_night_min ~ '' min)'' if w9_nw else states(confidence_select)
+              ~ '' watch'' }} with no fresh sign from P; the courtesy call follows
+              at the end of the run'
+            entity_id: '{{ occupancy_helper }}'
+      default:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'P''s watch ran out but nothing to ask: registered {{ registered
+            }}, level rank {{ level_rank }}, P EMPTY {{ stepped }}'
+          entity_id: '{{ occupancy_helper }}'
+  - alias: 'E10 STARTUP CHECK (rev 44, Part 5.5: rewritten for the new state): an
+      open story whose G went off while Home Assistant was down is settled now (S
+      = the G''s last change, C = S + the wait and see window and every side sensor''s
+      expiry + margin); the Transition hold and Question timers are set again from
+      the stored ends; a call that was running is asked again; the watches start at
+      the end of the run if their timers are idle; P decides when quiet as usual'
+    conditions:
+    - condition: trigger
+      id:
+      - ha_start
+    sequence:
+    - variables:
+        e10_fix: '{%- set mg = margin_s | float(2) -%} {%- set ws = wait_see_s | float(10)
+          -%} {%- set dx = default_expiry_s | float(5) -%} {%- set E = n1_exp -%}
+          {%- set z = namespace(sx=n1_sx) -%} {%- for k, s in n1_sx.items() if k in
+          [''1'', ''2'', ''3'', ''4''] and s[0] == ''r'' and (s[4] | float) < 0 -%}
+          {%- set n = k | int -%} {%- if (slot_g[n - 1] | select(''is_state'', ''on'')
+          | list | count) == 0 -%} {%- set g0 = s[2] | float -%} {%- set t = namespace(v=0.0,
+          c=0.0) -%} {%- for g in slot_g[n - 1] -%}{%- if states[g] is not none and
+          states[g].last_changed.timestamp() > t.v -%}{%- set t.v = states[g].last_changed.timestamp()
+          -%}{%- endif -%}{%- endfor -%} {%- set S = ([t.v, g0] | max) - g0 -%} {%-
+          set t.c = S + ws -%} {%- for e in m_sensors + slot_x[n - 1] -%}{%- set t.c
+          = [t.c, S + (E.get(e, dx) | float(dx)) + mg] | max -%}{%- endfor -%} {%-
+          set z.sx = z.sx | combine({k: [''r'', s[1], s[2], s[3], (S | round(1)),
+          (t.c | round(1)), s[6], '''', 0]}) -%} {%- endif -%} {%- endfor -%} {{ z.sx
+          }}'
+    - variables:
+        e10_hold_at: '{% set z = namespace(t=0) %}{% for k, s in e10_fix.items() if
+          k in [''1'', ''2'', ''3'', ''4''] and s[0] == ''r'' and (s[5] | float) >=
+          0 %}{% set e = (s[2] | float) + (s[5] | float) %}{% if z.t == 0 or e < z.t
+          %}{% set z.t = e %}{% endif %}{% endfor %}{{ z.t }}'
+        e10_w_at: '{% set z = namespace(t=0) %}{% for k, s in e10_fix.items() if k
+          in [''1'', ''2'', ''3'', ''4''] and s[0] == ''w'' %}{% set e = (s[2] | float)
+          + (s[8] | float) %}{% if z.t == 0 or e < z.t %}{% set z.t = e %}{% endif
+          %}{% endfor %}{{ z.t }}'
+        e10_call: '{{ (e10_fix.get(''cc'', '''') | string | lower) if not courtesy_active
+          else '''' }}'
+    - action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{{ (dict(e10_fix.items() | rejectattr(''0'', ''in'', ([''cc''] if
+          e10_call | length > 0 else [])) | list) | combine({''cs'': (e10_fix.get(''cs'',
+          '''') | string) ~ e10_call} if e10_call | length > 0 else {})) | to_json
+          }}'
+    - if:
+      - condition: template
+        value_template: '{{ e10_hold_at | float(0) > 0 }}'
+      then:
+      - action: timer.start
+        target:
+          entity_id: !input hold_timer
+        data:
+          duration: '{% set s = [((e10_hold_at | float(0)) - now().timestamp()) |
+            round(0, ''ceil'') | int(1), 1] | max %}{{ ''%02d:%02d:%02d'' | format(s
+            // 3600, (s % 3600) // 60, s % 60) }}'
+    - if:
+      - condition: template
+        value_template: '{{ e10_w_at | float(0) > 0 }}'
+      then:
+      - action: timer.start
+        target:
+          entity_id: !input question_timer
+        data:
+          duration: '{% set s = [((e10_w_at | float(0)) - now().timestamp()) | round(0,
+            ''ceil'') | int(1), 1] | max %}{{ ''%02d:%02d:%02d'' | format(s // 3600,
+            (s % 3600) // 60, s % 60) }}'
+    - if:
+      - condition: template
+        value_template: '{{ (slot_g | reject(''eq'', []) | list | count) > 2 }}'
+      then:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E10 startup (rev 44) WARNING: more than two transitions are configured;
+            the story helper (255 characters) is sized for two open stories (spec
+            1.9: one story helper per transition is the next step)'
+          entity_id: '{{ occupancy_helper }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E10 startup (rev 44): stories {{ e10_fix | to_json }}; hold timer
+          {{ ''set'' if e10_hold_at | float(0) > 0 else ''not needed'' }}, Question
+          timer {{ ''set'' if e10_w_at | float(0) > 0 else ''not needed'' }}{{ '';
+          the call '' ~ e10_call ~ '' is asked again'' if e10_call | length > 0 else
+          '''' }}; registered {{ registered }}, level rank {{ level_rank }}, P EMPTY
+          {{ stepped }}, In the child {{ in_child }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: 'THE CHILD''S WATCH RUNS OUT (rev 44, Part 4; was E12): the child hold
+      limit timer is the child''s watch clock. It asks for the courtesy call (c) at
+      the end of the run; unanswered from the child = the flag off (the flag rule''s
+      one exception)'
+    conditions:
+    - condition: trigger
+      id:
+      - child_done
+    sequence:
+    - choose:
+      - alias: In the child on and Sleepytime off
+        conditions:
+        - condition: template
+          value_template: '{{ in_child and not sleepy }}'
+        sequence:
+        - action: input_text.set_value
+          target:
+            entity_id: !input transition_story
+          data:
+            value: '{% set p = states(transition_story) | from_json({}) %}{% set d
+              = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'',
+              n1_keys) | list) %}{{ d | combine({''cs'': (d.get(''cs'', '''') | string)
+              ~ ''c''}) | to_json }}'
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'THE CHILD''S WATCH RAN OUT (rev 44, Part 4.3): no story and
+              no report from the child for the limit; the courtesy call follows at
+              the end of the run'
+            entity_id: '{{ occupancy_helper }}'
+      default:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'The child''s watch ran out but In the child {{ in_child }}, Sleepytime
+            {{ sleepy }}: nothing to ask'
+          entity_id: '{{ occupancy_helper }}'
+  default:
+  - alias: 'rev 41 (NS-208): an HA voice or Alexa run that counts for nothing: a logbook
+      line only'
+    if:
+    - condition: template
+      value_template: '{{ vx_on and vx_verdict | length == 0 }}'
+    then:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'rev 41 {{ "HA voice" if vx_voice else "ALEXA" }} run on {{ trig_ent
+          }} counts for nothing: {{ vx_why }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: Log an unmatched trigger (rev 29 - entry sensors going off are not logged,
+      they fire every pulse)
+    if:
+    - condition: template
+      value_template: '{{ n1_kind == ''other'' and trigger.id not in [''sl_change'',
+        ''mode_change'', ''voice_idle'', ''alexa_heard'', ''voice_ctx''] }}'
+    then:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'Engine: trigger {{ trigger.id }} matched no rule'
+        entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 37 (NS-189): RESUME AUTO LIGHTING, after the human-only handling above:
+    Lighting Automations on if it is off (the lighting hanger''s L11 follows), otherwise
+    the resume event'
+  if:
+  - condition: trigger
+    id:
+    - resume_auto
+    - cmd_resume
+  then:
+  - choose:
+    - alias: Lighting Automations off -> on (L11 runs on the change)
+      conditions:
+      - condition: template
+        value_template: '{{ is_state(lighting_automations, ''off'') }}'
+      sequence:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: !input lighting_automations
+    default:
+    - alias: Event resume_auto_lighting (L11)
+      event: area_occupancy_engine
+      event_data:
+        area: '{{ area_key }}'
+        kind: resume_auto_lighting
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'RESUME AUTO LIGHTING (rev 37): {{ ''the voice command'' if trigger.id
+        == ''cmd_resume'' else ''the area resume trigger '' ~ trig_ent }}; Lighting
+        Automations on, or the resume event if it already was; L11 follows; level
+        {{ states(confidence_select) }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET (Part 3), part 1: P is quiet when no story
+    in P has an open window or an open W (no slot in the story helper). A presence
+    sensor that stays on (an M on continuously for longer than its own expiry + margin,
+    the same held test as an X, FIX-2c; a passing pulse does not; W-only sensors count
+    only in W, 1.4, D-PRN-140) keeps someone in a registered P (3.4): no P EMPTY and
+    no checkout path; it registers nothing and does not refresh P''s watch. The decision
+    runs after a W ends (question_done), after a courtesy call runs out (E7) and at
+    startup, from the quiet record q the finished stories left (time order; a later
+    story that puts someone in P supersedes an earlier exit): q = outcome (i someone
+    in P, x an exit with nobody in P, c nobody in P, into the child), level (L, M,
+    H, or -), newcomer from beyond (1/0), exit through the Human only G''s transition
+    (1/0)'
+  variables:
+    qd_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p
+      is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+- variables:
+    qd_quiet: '{{ ((n1_kind == ''q'' and n1.fin | count > 0) or trigger.id == ''ha_start''
+      or (trigger.id == ''courtesy_done'' and (qd_sx.get(''q'', '''') | string | length)
+      > 0)) and (qd_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list
+      | count) == 0 }}'
+    qd_q: '{{ ((qd_sx.get(''q'', '''') | string) ~ ''----'')[:4] }}'
+    qd_reg: '{{ is_state(occupancy_helper, ''on'') }}'
+    qd_mark: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+      ''on'') }}'
+    qd_flag: '{{ in_child_helper | length > 0 and is_state(in_child_helper, ''on'')
+      }}'
+    qd_lf: '{{ is_state(light_first_flag, ''on'') }}'
+    qd_sleepy: '{{ has_sleepytime and is_state(sleepytime, ''on'') }}'
+    qd_he: '{{ he_cfg and is_state(human_entry, ''on'') }}'
+    qd_hold: '{% set h = namespace(v=false) %}{% for e in m_sensors %}{% set st =
+      states[e] %}{% if st is not none and st.state == ''on'' and (n1_now | float(0))
+      - st.last_changed.timestamp() > (n1_exp.get(e, default_expiry_s) | float(5))
+      + (margin_s | float(2)) %}{% set h.v = true %}{% endif %}{% endfor %}{{ is_state(occupancy_helper,
+      ''on'') and h.v }}'
+- variables:
+    qd_o: '{{ qd_q[0] if qd_quiet else ''-'' }}'
+    qd_lvl: '{{ {''H'': ''High'', ''M'': ''Medium''}.get(qd_q[1], ''Low'') }}'
+    qd_qn: '{{ qd_q[2] == ''1'' }}'
+    qd_qh: '{{ qd_q[3] == ''1'' }}'
+- variables:
+    qd_a: '{{ qd_o == ''i'' and not qd_reg }}'
+    qd_raise: '{{ qd_o == ''i'' and qd_reg }}'
+    qd_b: '{{ qd_o == ''i'' and qd_mark }}'
+    qd_drop: '{{ qd_o == ''i'' and qd_mark and qd_qn }}'
+    qd_relight: '{{ qd_o == ''i'' and qd_qn and qd_sx.get(''md'', 0) | int(0) == 1
+      }}'
+    qd_nwend: '{{ qd_o == ''i'' and qd_sx.get(''nw'', 0) | int(0) == 1 }}'
+    qd_c: '{{ qd_o in [''c'', ''x''] and qd_flag and not qd_mark and qd_reg and not
+      qd_sleepy and not qd_hold }}'
+    qd_pm: '{{ qd_o == ''c'' and child_slots | count == 1 }}'
+    qd_d: '{{ qd_o == ''x'' and not qd_flag and qd_reg and not qd_hold }}'
+    qd_heoff: '{{ qd_o == ''x'' and qd_qh and qd_he and not qd_hold }}'
+    qd_e: '{{ qd_quiet and not qd_reg and qd_o != ''i'' }}'
+    qd_pk: '{{ qd_quiet and qd_reg and qd_mark and qd_o != ''i'' }}'
+- variables:
+    qd_night: '{{ qd_d and qd_sleepy }}'
+    qd_call: '{{ (''p'' if (qd_d and not qd_sleepy) else '''') ~ (''t'' if (qd_e and
+      qd_he and qd_lf) else '''') }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 2: (a) someone in P and P unregistered:
+    registered at the level of the story that put them there; someone in P and registered:
+    raised to that level'
+  if:
+  - condition: template
+    value_template: '{{ qd_a or qd_raise }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ qd_a }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: !input occupancy_helper
+  - action: !input rank_guard_script
+    data:
+      select_entity: !input confidence_select
+      level: '{{ qd_lvl }}'
+      direct: false
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'QUIET (rev 44, Part 3.3 a): someone in P: {{ ''registered at '' ~
+        qd_lvl if qd_a else ''kept, raised to '' ~ qd_lvl ~ '' if lower'' }}; level
+        now {{ states(confidence_select) }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 3: (b) someone in P and P EMPTY on:
+    P EMPTY off (the pause ends). A newcomer confirmed in P from beyond drops the
+    held setting first (3.5: the newcomer gets lighting by mode); otherwise the held
+    setting stays for the lighting hanger (L6, or already restored at the child G)'
+  if:
+  - condition: template
+    value_template: '{{ qd_b }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ qd_drop and visit_snapshot | length > 0 }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input visit_snapshot
+      data:
+        value: ''
+  - action: input_boolean.turn_off
+    target:
+      entity_id: !input stepped_into_child
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'QUIET (rev 44, Part 3.3 b): someone in P: P EMPTY off{{ ''; a newcomer
+        from beyond: the held setting is dropped'' if qd_drop else ''; the held setting
+        stays for the lighting hanger'' }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 4: a newcomer confirmed in P from
+    beyond ends the leaver''s manual dark and gets lighting by mode (5.4: relight,
+    L9)'
+  if:
+  - condition: template
+    value_template: '{{ qd_relight }}'
+  then:
+  - event: area_occupancy_engine
+    event_data:
+      area: '{{ area_key }}'
+      kind: relight
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'QUIET (rev 44, Part 5.4): a newcomer confirmed in P from beyond ends
+        the manual dark; relight sent (L9 lights by mode)'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 5: (d) nobody in P, no child flag,
+    the last exit story EXITED P (or UNCLEAR with nobody in W): MAY BE EMPTY, the
+    courtesy call at the end of the run (unanswered = checkout); with Sleepytime on,
+    the night watch instead (P''s watch at the night limit, D-PRN-175). A validated
+    exit through the Human only G''s transition turns Human entry off (2.2)'
+  if:
+  - condition: template
+    value_template: '{{ qd_d or qd_heoff }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ qd_night }}'
+    then:
+    - action: timer.cancel
+      target:
+        entity_id: !input quiet_timer
+  - if:
+    - condition: template
+      value_template: '{{ qd_heoff }}'
+    then:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: '{{ human_entry }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'QUIET (rev 44, Part 3.3 d): {{ (''nobody in P, no child flag: MAY
+        BE EMPTY; '' ~ (''Sleepytime is on: the night watch starts ('' ~ watch_night_min
+        ~ '' min)'' if qd_night else ''the courtesy call follows'')) if qd_d else
+        ''an exit with a child flag held (no checkout path)'' }}{{ ''; Human entry
+        off (a validated exit through the transition of the Human only G)'' if qd_heoff
+        else '''' }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 6: (e) P unregistered, nobody stayed:
+    the take-back. When Light First lit P and Human entry is on for that visit it
+    goes through the courtesy call (answered = registered, unanswered = lights off,
+    D-PRN-267); otherwise take_back is sent at once (L2 takes back a light Light First
+    lit; the satellite puts the tablet to sleep) and Human entry goes off. A peek
+    during the pause (P EMPTY on) is taken back at once and the held setting kept
+    (3.5)'
+  if:
+  - condition: template
+    value_template: '{{ (qd_e and not (qd_he and qd_lf)) or qd_pk }}'
+  then:
+  - event: area_occupancy_engine
+    event_data:
+      area: '{{ area_key }}'
+      kind: take_back
+  - if:
+    - condition: template
+      value_template: '{{ qd_e and qd_he }}'
+    then:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: '{{ human_entry }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'QUIET (rev 44, Part 3.3 e): {{ ''P EMPTY is on, nobody stayed (a peek,
+        a leaver or a move into the child during the pause): take_back sent, the held
+        setting kept'' if qd_pk else ''P unregistered, nobody stayed: take_back sent
+        (Light First '' ~ (''lit P: L2 takes the light back'' if qd_lf else ''did
+        not light P: nothing to take back'') ~ '')'' ~ (''; Human entry off'' if qd_he
+        else '''') }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 7: the quiet record is spent; the
+    night watch, the manual dark and the call request follow the decision'
+  if:
+  - condition: template
+    value_template: '{{ qd_quiet }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{% set d = dict((p
+        if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'',
+        ''in'', [''q''] + ([''nw''] if qd_nwend else []) + ([''md''] if qd_relight
+        else [])) | list) %}{{ d | combine({''nw'': 1} if qd_night else {}) | combine({''cs'':
+        (d.get(''cs'', '''') | string) ~ qd_call} if qd_call | length > 0 else {})
+        | to_json }}'
+  - if:
+    - condition: template
+      value_template: '{{ qd_nwend }}'
+    then:
+    - action: timer.cancel
+      target:
+        entity_id: !input quiet_timer
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'QUIET (rev 44, Part 3.3): q {{ qd_q }}, registered {{ qd_reg }}, P
+        EMPTY {{ qd_mark }}, In the child {{ qd_flag }}, Light First {{ qd_lf }},
+        Human entry {{ qd_he }}, Sleepytime {{ qd_sleepy }}{{ ''; an M sensor held
+        on keeps someone in P (3.4): no P EMPTY, no checkout path'' if (qd_hold and
+        qd_o in [''c'', ''x'']) else '''' }}{{ ''; the night watch ends'' if qd_nwend
+        else '''' }}{{ ''; P EMPTY follows (3.3 c)'' if qd_c else '''' }}{{ ''; courtesy
+        call '' ~ qd_call if qd_call | length > 0 else '''' }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) THE PAUSE (Part 3.5), part 1: P EMPTY goes on at quiet (3.3
+    c: nobody in P, a child flag on, Sleepytime off), or a story goes back into the
+    child while P EMPTY is on (the area goes dark again). The pause holds the area
+    lights as they are (rev 42 R6 PAUSE (a), now ONE copy): a manual setting is held
+    only in a P with one child and only when P emptied into that child (q c); otherwise
+    the pause is automatic (m 0, a return lights by mode). A pause already in the
+    snapshot is kept'
+  variables:
+    pz_go: '{{ (qd_c or n1_redark) and pause_lights | count > 0 and visit_snapshot
+      | length > 0 and not (has_sleepytime and is_state(sleepytime, ''on'')) }}'
+    pz_old: '{% if visit_snapshot | length > 0 %}{% set o = states(visit_snapshot)
+      | from_json({}) %}{{ o if o is mapping else {} }}{% else %}{{ {} }}{% endif
+      %}'
+    pz_allow: '{{ qd_pm if qd_c else (child_slots | count == 1) }}'
+    pz_on: '{{ pause_lights | select(''is_state'', ''on'') | list }}'
+    pz_ls_h: '{{ ls_raw if ls_raw is string else (ls_raw | first | default(''''))
+      }}'
+- variables:
+    pz_keep: '{{ n1_redark and not qd_c and pz_old.get(''p'') == 1 }}'
+    pz_ls: '{{ as_timestamp(states(pz_ls_h), 0) if pz_ls_h | length > 0 else 0 }}'
+- variables:
+    pz_hand: '{{ pz_ls > 0 and expand(pause_lights) | map(attribute=''last_changed'')
+      | map(''as_timestamp'', 0) | select(''gt'', pz_ls + (ls_margin_s | float(10)))
+      | list | count > 0 }}'
+- variables:
+    pz_manual: '{{ pz_allow and (is_state(lighting_automations, ''off'') or (states(transition_story)
+      | from_json({})).get(''md'', 0) | int(0) == 1 or pz_hand) }}'
+    pz_rows: '{% set ns = namespace(r=[]) %}{% for i in range(pause_lights | count)
+      %}{% set l = pause_lights[i] %}{% if is_state(l, ''on'') %}{% set br = state_attr(l,
+      ''brightness'') | int(255) %}{% set kv = state_attr(l, ''color_temp_kelvin'')
+      | int(0) %}{% set hs = state_attr(l, ''hs_color'') %}{% set cm = state_attr(l,
+      ''color_mode'') %}{% if cm == ''color_temp'' and kv > 0 %}{% set ns.r = ns.r
+      + [[i, br, kv]] %}{% elif hs is not none and cm in [''hs'', ''xy'', ''rgb'',
+      ''rgbw'', ''rgbww''] %}{% set ns.r = ns.r + [[i, br, hs[0] | round(1), hs[1]
+      | round(1)]] %}{% elif state_attr(l, ''brightness'') is not none %}{% set ns.r
+      = ns.r + [[i, br]] %}{% else %}{% set ns.r = ns.r + [[i]] %}{% endif %}{% endif
+      %}{% endfor %}{{ ns.r }}'
+    pz_cap: '{{ state_attr(visit_snapshot, ''max'') | int(255) }}'
+- variables:
+    pz_man: '{{ 1 if pz_manual else 0 }}'
+    pz_rows_b: '{% set ns = namespace(r=[]) %}{% for r in pz_rows %}{% set ns.r =
+      ns.r + [r[:2]] %}{% endfor %}{{ ns.r }}'
+    pz_rows_c: '{% set ns = namespace(r=[]) %}{% for r in pz_rows %}{% set ns.r =
+      ns.r + [r[:1]] %}{% endfor %}{{ ns.r }}'
+- variables:
+    pz_json: '{% set ns = namespace(r='''') %}{% for f in [{''p'': 1, ''m'': pz_man,
+      ''l'': pz_rows}, {''p'': 1, ''m'': pz_man, ''l'': pz_rows_b}, {''p'': 1, ''m'':
+      pz_man, ''l'': pz_rows_c}, {''p'': 1, ''m'': pz_man, ''l'': []}] %}{% if ns.r
+      == '''' and (f | to_json | length) <= pz_cap | int(255) %}{% set ns.r = f |
+      to_json %}{% endif %}{% endfor %}{{ ns.r if ns.r != '''' else ({''p'': 1, ''m'':
+      pz_man, ''l'': []} | to_json) }}'
+- alias: 'N1 (rev 44) THE PAUSE, part 2: save the pause (restart-safe), then P EMPTY
+    on (3.3 c; the lighting hanger darkens on the mark, L5) or, for a story back into
+    the child while P EMPTY is on, the into_child event (L5 darkens again)'
+  if:
+  - condition: template
+    value_template: '{{ qd_c or n1_redark }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ pz_go and not pz_keep }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input visit_snapshot
+      data:
+        value: '{{ pz_json }}'
+  - if:
+    - condition: template
+      value_template: '{{ qd_c }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: !input stepped_into_child
+    else:
+    - event: area_occupancy_engine
+      event_data:
+        area: '{{ area_key }}'
+        kind: into_child
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'PAUSE (rev 44, Part 3.5): {{ ''P EMPTY on (3.3 c: nobody in P, a child
+        flag on)'' if qd_c else ''back into the child while P EMPTY is on: into_child
+        sent'' }}; {{ ''the pause already in the snapshot is kept'' if pz_keep else
+        (''saved: '' ~ (''MANUAL setting held (one child, P emptied into it)'' if
+        pz_manual else ''automatic (a return lights by mode)'') ~ ''; lights on: ''
+        ~ (pz_on | join('', '') if pz_on | count > 0 else ''none'') ~ ''; '' ~ pz_json
+        if pz_go else ''no pause saved (no pause lights, no Visit snapshot, or Sleepytime
+        on)'') }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) THE PAUSE AND THE MANUAL DARK END ON AN ACTION (Parts 3.5, 3.6,
+    5.3). The pause ends (P EMPTY off) on a Medium action, a High action or a Human
+    only sensor seeing someone in P (a plain M alone keeps it dark); the held setting
+    is restored by the lighting hanger (L6), except after a light change by hand (an
+    inner control, resume auto lighting, a voice or Alexa command that changed a pause
+    light), where the NEWER hand setting wins and the held setting is dropped (3.6).
+    The manual dark ends on a light change, "I''m here", a voice-driven light command
+    or resume auto lighting (no relight: the person chose). The night watch ends on
+    a person''s action (P''s watch goes back to its level)'
+  variables:
+    ea_act: '{{ trigger.id in [''cmd_im_here'', ''human_inner'', ''cmd_human'', ''resume_auto'',
+      ''cmd_resume'', ''cmd_medium''] or (vx_on and vx_verdict in [''high'', ''medium''])
+      or (n1_kind in [''m_on'', ''w_on''] and not n1_merge and trig_ent in he_g_list)
+      }}'
+    ea_hand: '{{ trigger.id in [''human_inner'', ''resume_auto'', ''cmd_resume'']
+      or (vx_on and (vx_changed | select(''in'', pause_lights) | list | count) > 0)
+      }}'
+    ea_light: '{{ trigger.id in [''cmd_im_here'', ''human_inner'', ''resume_auto'',
+      ''cmd_resume'', ''outer_on''] or act_outer in [''outer_on'', ''light_person_on'',
+      ''light_voice_on''] or (vx_on and (vx_changed | select(''match'', ''light\.'')
+      | list | count) > 0) }}'
+    ea_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p
+      is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+- if:
+  - condition: template
+    value_template: '{{ ea_act and is_state(occupancy_helper, ''on'') and stepped_into_child
+      | length > 0 and is_state(stepped_into_child, ''on'') }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ ea_hand and visit_snapshot | length > 0 }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input visit_snapshot
+      data:
+        value: ''
+  - action: input_boolean.turn_off
+    target:
+      entity_id: !input stepped_into_child
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'PAUSE ENDS (rev 44, Part 3.5): {{ trigger.id }}{{ '' ('' ~ trig_ent
+        ~ '')'' if n1_kind in [''m_on'', ''w_on''] else '''' }} in P: P EMPTY off;
+        {{ ''a light change by hand: the newer setting wins, the held setting is dropped
+        (3.6)'' if ea_hand else ''the held setting is restored by the lighting hanger
+        (L6)'' }}'
+      entity_id: '{{ occupancy_helper }}'
+- if:
+  - condition: template
+    value_template: '{{ (ea_sx.get(''md'', 0) | int(0) == 1 and ea_light) or (ea_sx.get(''nw'',
+      0) | int(0) == 1 and ea_act and trigger.id not in [''m_on'', ''w_on'']) }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{{ dict(ea_sx.items() | rejectattr(''0'', ''in'', ([''md''] if ea_light
+        else []) + ([''nw''] if (ea_act and trigger.id not in [''m_on'', ''w_on''])
+        else [])) | list) | to_json }}'
+  - if:
+    - condition: template
+      value_template: '{{ ea_sx.get(''nw'', 0) | int(0) == 1 and ea_act and trigger.id
+        not in [''m_on'', ''w_on''] }}'
+    then:
+    - action: timer.cancel
+      target:
+        entity_id: !input quiet_timer
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: '{{ ''MANUAL DARK ENDS (rev 44, Part 5.3): '' ~ trigger.id ~ '' (a
+        light change or a voice-driven light command); no relight'' if (ea_sx.get(''md'',
+        0) | int(0) == 1 and ea_light) else '''' }}{{ '' NIGHT WATCH ENDS (rev 44,
+        Part 4.1): '' ~ trigger.id ~ '' (an action by a person)'' if (ea_sx.get(''nw'',
+        0) | int(0) == 1 and ea_act and trigger.id not in [''m_on'', ''w_on'']) else
+        '''' }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) THE COURTESY CALL, the only prompt (Parts 4.3, 4.5): the requests
+    of this run (story helper key cs) start one call, or join the call already running
+    (cc). It runs BEFORE the watch step, so a watch that is being asked about is not
+    restarted'
+  variables:
+    cl_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p
+      is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+- variables:
+    cl_cs: '{{ cl_sx.get(''cs'', '''') | string }}'
+    cl_run: '{{ is_state(courtesy_timer, ''active'') }}'
+- if:
+  - condition: template
+    value_template: '{{ cl_cs | length > 0 }}'
+  then:
+  - variables:
+      cl_cc: '{% set z = namespace(s=(cl_sx.get(''cc'', '''') | string) if cl_run
+        else '''') %}{% for ch in cl_cs %}{% if ch not in z.s and (ch | upper) not
+        in z.s %}{% set z.s = z.s ~ ch %}{% endif %}{% endfor %}{{ z.s }}'
+      cl_p: '{{ ''p'' in cl_cs or ''t'' in cl_cs }}'
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{{ dict(cl_sx.items() | rejectattr(''0'', ''in'', [''cs'']) | list)
+        | combine({''cc'': cl_cc}) | to_json }}'
+  - if:
+    - condition: template
+      value_template: '{{ not cl_run }}'
+    then:
+    - alias: Start the Courtesy call timer
+      action: timer.start
+      target:
+        entity_id: !input courtesy_timer
+      data:
+        duration: '{{ d_courtesy }}'
+    - alias: 'Run the courtesy call script (checkout mode, the only mode): P''s sensors
+        and the W-only sensors answer for P; the child''s X answers for the child;
+        the night call is dark and takes no sensor; no flash in a manually dark area'
+      action: script.turn_on
+      target:
+        entity_id: !input courtesy_script
+      data:
+        variables:
+          area: '{{ area_key }}'
+          call_mode: checkout
+          sensors: '{{ (m_sensors if cl_p else []) + (child_x_all if ''c'' in cl_cs
+            else []) }}'
+          w_only: '{{ w_only_m if cl_p else [] }}'
+          courtesy_timer: '{{ courtesy_timer }}'
+          lighting_script: '{{ '''' if (cl_sx.get(''md'', 0) | int(0) == 1 or (stepped_into_child
+            | length > 0 and is_state(stepped_into_child, ''on''))) else lighting_script
+            }}'
+          lighting_automations: '{{ lighting_automations }}'
+          satellite_automations: '{{ satellite_automations }}'
+          display: '{{ prompt_display }}'
+          prompt_text: '{{ prompt_text }}'
+    - alias: Event courtesy_call
+      event: area_occupancy_engine
+      event_data:
+        area: '{{ area_key }}'
+        kind: courtesy_call
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'COURTESY CALL (rev 44, Part 4.3): {{ ''joined the running call: ''
+        if cl_run else ''started: '' }}{{ cl_cc }} ({% for ch in cl_cc | lower %}{{
+        {''p'': ''the answer of P'', ''n'': ''the night watch'', ''c'': ''the child'',
+        ''t'': ''the take-back''}.get(ch, ch) }}{{ '', '' if not loop.last else ''''
+        }}{% endfor %}){{ ''; no flash (manual dark)'' if cl_sx.get(''md'', 0) | int(0)
+        == 1 else '''' }}'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'N1 (rev 44) THE WATCH (Part 4), part 1: one watch per held answer. P''s
+    watch (the Quiet timer) runs while P is registered at Low or Medium and P EMPTY
+    is off; the night watch (the same timer at the night limit) while the night watch
+    holds; the child''s watch (the child hold limit timer) while In the child is on.
+    A watch does not run while a courtesy call is asking about it'
+  variables:
+    wt_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p
+      is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+    wt_reg: '{{ is_state(occupancy_helper, ''on'') }}'
+    wt_lvl: '{{ states(confidence_select) }}'
+    wt_mark: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+      ''on'') }}'
+    wt_flag: '{{ in_child_helper | length > 0 and is_state(in_child_helper, ''on'')
+      }}'
+    wt_q: '{{ states(quiet_timer) }}'
+    wt_c: '{{ states(child_limit_timer) if child_limit_timer | length > 0 else ''none''
+      }}'
+- variables:
+    wt_cc: '{{ wt_sx.get(''cc'', '''') | string }}'
+    wt_nw: '{{ wt_sx.get(''nw'', 0) | int(0) == 1 }}'
+    wt_rank: '{{ {''Low'': 1, ''Medium'': 2, ''High'': 3}.get(wt_lvl, 0) }}'
+- variables:
+    wt_want_p: '{{ wt_reg and wt_lvl in [''Low'', ''Medium''] and not wt_mark and
+      not wt_nw and ''p'' not in wt_cc }}'
+    wt_want_n: '{{ wt_reg and wt_nw and not wt_mark and ''n'' not in wt_cc }}'
+    wt_want_c: '{{ wt_flag and ''c'' not in wt_cc }}'
+    wt_dur_p: '{% set m = (watch_medium_min if wt_lvl == ''Medium'' else watch_low_min)
+      | int(5) %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
+    wt_dur_n: '{% set m = watch_night_min | int(10) %}{{ ''%02d:%02d:00'' | format(m
+      // 60, m % 60) }}'
+- variables:
+    wt_refresh_p: '{{ wt_want_p and wt_q in [''active'', ''paused''] and (wt_rank
+      != level_rank or (wt_reg and not registered) or ea_act or (wt_lvl == ''Medium''
+      and ((n1_kind in [''m_on'', ''w_on''] and not n1_merge) or n1_kind == ''g_on''
+      or act_base | length > 0))) }}'
+    wt_refresh_c: '{{ wt_want_c and wt_c == ''active'' and n1_kind in [''x_on'', ''g_on'']
+      and n in child_slots }}'
+- alias: 'N1 (rev 44) THE WATCH, part 2: P''s watch'
+  choose:
+  - alias: 'P''s watch starts (idle) or is refreshed by a fresh sign from P: at Low
+      a person''s action or a Human only sensor (motion alone does not refresh, D-PRN-273);
+      at Medium any fresh report in P, a story, an action or voice (a sensor held
+      on does not, D-PRN-277)'
+    conditions:
+    - condition: template
+      value_template: '{{ wt_want_p and (wt_q == ''idle'' or wt_refresh_p) }}'
+    sequence:
+    - action: timer.start
+      target:
+        entity_id: !input quiet_timer
+      data:
+        duration: '{{ wt_dur_p }}'
+  - alias: The night watch starts at the night limit and waits during the countdown
+      hold modes (D-MSTR-145)
+    conditions:
+    - condition: template
+      value_template: '{{ wt_want_n and wt_q == ''idle'' }}'
+    sequence:
+    - action: timer.start
+      target:
+        entity_id: !input quiet_timer
+      data:
+        duration: '{{ wt_dur_n }}'
+    - if:
+      - condition: template
+        value_template: '{{ mode_now in hold_modes }}'
+      then:
+      - action: timer.pause
+        target:
+          entity_id: !input quiet_timer
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'THE NIGHT WATCH (rev 44, Part 4.1): {{ watch_night_min }} min{{
+          '', waiting while '' ~ mode_now ~ '' lasts'' if mode_now in hold_modes else
+          '''' }}'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: The night watch resumes when the countdown hold modes end
+    conditions:
+    - condition: template
+      value_template: '{{ wt_want_n and wt_q == ''paused'' and trigger.id == ''mode_change''
+        and trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state
+        in hold_modes and trigger.to_state.state not in hold_modes }}'
+    sequence:
+    - action: timer.start
+      target:
+        entity_id: !input quiet_timer
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'THE NIGHT WATCH (rev 44): {{ trigger.to_state.state }} began; the
+          night watch runs again'
+        entity_id: '{{ occupancy_helper }}'
+  - alias: 'No watch is wanted (High, P EMPTY, checked out) and none is being asked
+      about: P''s watch stops'
+    conditions:
+    - condition: template
+      value_template: '{{ not wt_want_p and not wt_want_n and ''p'' not in wt_cc and
+        ''n'' not in wt_cc and wt_q in [''active'', ''paused''] }}'
+    sequence:
+    - action: timer.cancel
+      target:
+        entity_id: !input quiet_timer
+- alias: 'N1 (rev 44) THE WATCH, part 3: the child''s watch (started when the flag
+    goes on, refreshed by its own child transition story or the child''s own X, stopped
+    when the flag goes off; paused while Sleepytime is on, E8)'
+  choose:
+  - conditions:
+    - condition: template
+      value_template: '{{ wt_want_c and ((wt_c == ''idle'' and not (has_sleepytime
+        and is_state(sleepytime, ''on''))) or wt_refresh_c) }}'
+    sequence:
+    - action: timer.start
+      target:
+        entity_id: !input child_limit_timer
+      data:
+        duration: '{{ n1_child_dur }}'
+  - conditions:
+    - condition: template
+      value_template: '{{ not wt_flag and ''c'' not in wt_cc and wt_c in [''active'',
+        ''paused''] }}'
+    sequence:
+    - action: timer.cancel
+      target:
+        entity_id: !input child_limit_timer
