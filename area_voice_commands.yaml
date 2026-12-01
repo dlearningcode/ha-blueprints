@@ -1,0 +1,305 @@
+blueprint:
+  name: Area Voice Commands
+  description: NS-168 (2026-10-29, pseudocode revision 35, D-SAT-149). The wake word
+    plus a phrase from one of five families, said to the area's satellite, sends a
+    command to the area's Occupancy Engine (event area_occupancy_command with this
+    area's key). 1 "I'm here" = a move-in (kind im_here). 2 "keep the lights on" =
+    a human-only action (kind human) and Lighting Automations off (manual mode, A18);
+    NS-224 (2026-11-16, D-SAT-169) adds "keep or leave the lights off" to the same
+    family, same handling. 3 the child clear (kind child_clear; only where the area
+    has a child, named by the child names input). 4 Sleepytime off (deliberate only)
+    = Sleepytime off through the shared Sleepytime script with source local (NS-230,
+    2026-11-30, D-PRN-291, D-PRN-297), plus kind human, then (NS-190, 2026-10-31)
+    the event area_occupancy_engine kind sleepytime_ended_by_person, which the lighting
+    hanger's L12 and any other hanger can act on (kept, D-PRN-296). 5 (NS-189, 2026-10-31)
+    resume auto lighting = kind resume_auto (the engine treats it as a human-only
+    action, then the lighting hanger relights by mode; Sleepytime wins). Exact sentences
+    are matched before the conversation agent sees anything; commands said to any
+    other satellite are ignored by this instance. Every phrase list is an input, defaulting
+    to the first area's sets. The revision history is this file's commits.
+  domain: automation
+  author: Dion (built by Claude)
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    area_setup:
+      name: Area
+      icon: mdi:floor-plan
+      input:
+        area_key:
+          name: Area key
+          description: The key the area's Occupancy Engine listens for (for example
+            master_bedroom).
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        log_name:
+          name: Log name
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        satellite:
+          name: The area's satellite
+          description: Only commands said to this satellite count.
+          selector:
+            entity:
+              domain:
+              - assist_satellite
+              multiple: false
+              reorder: false
+        occupancy_helper:
+          name: Occupancy helper
+          description: Every logbook line is attached to it.
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        lighting_automations:
+          name: Lighting Automations helper
+          description: Turned off by "keep the lights on" or "keep the lights off"
+            (manual mode).
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        sleepytime:
+          name: Sleepytime helper
+          description: Optional; empty = the area has no Sleepytime (the Sleepytime
+            off family then only answers). Turned off only through script.area_sleepytime_set
+            (source local), never directly (D-PRN-297).
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        child_names:
+          name: Child area's spoken names
+          description: Comma-separated (the first is used in the answer). Empty =
+            the child clear family is off for this area.
+          default: ''
+          selector:
+            text:
+              multiline: false
+              multiple: false
+    phrases:
+      name: Phrases
+      icon: mdi:account-voice
+      collapsed: true
+      input:
+        im_here_phrases:
+          name: '"I''m here" family (a move-in)'
+          default:
+          - '[(yes | yeah | yep)] (i''m | i am | we''re | we are | someone''s | someone
+            is | somebody''s | somebody is) [(still | right | back)] [in] here [(please
+            | thanks | thank you)]'
+          - '[(yes | yeah | yep)] still here'
+          - (i'm | i am | we're | we are) [still] in (the | this) room
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        keep_lights_phrases:
+          name: '"Keep the lights on" or "off" family (human-only, manual mode; NS-224,
+            D-SAT-169)'
+          default:
+          - '[please] (keep | leave) the light[s] on [(please | thanks)]'
+          - '[please] (don''t | do not) turn [off] the light[s] [off] [(please | thanks)]'
+          - '[please] (keep | leave) the light[s] off [(please | thanks)]'
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        child_clear_phrases:
+          name: Child clear family
+          default:
+          - '[the] (bathroom | bath) [is] (empty | clear | all clear)'
+          - '[the] (bathroom''s | bath''s) (empty | clear | all clear)'
+          - (i'm | i am) (out of | done in | finished in | back from) the (bathroom
+            | bath)
+          - (nobody | no one | nobody's | no one's) [is] in the (bathroom | bath)
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        sleepy_off_phrases:
+          name: Sleepytime off family (deliberate only)
+          default:
+          - '[(turn off | end | stop | cancel | disable)] (sleepytime | sleepy time)'
+          - '[let''s] wake up [the] (master | bedroom | master bedroom)'
+          - (i'm | i am) (up | awake)
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        resume_phrases:
+          name: Resume auto lighting family (NS-189)
+          default:
+          - '[please] (turn on | enable | resume | restart | reset | reengage | re-engage
+            | re engage) [the] auto[matic] lighting [(please | thanks)]'
+          - '[please] (go | switch | put [it]) back (to | on) auto[matic] lighting
+            [(please | thanks)]'
+          - auto[matic] lighting on [(please | thanks)]
+          selector:
+            text:
+              multiline: false
+              multiple: true
+mode: queued
+max: 5
+variables:
+  area_key: !input area_key
+  log_name: !input log_name
+  satellite: !input satellite
+  occupancy_helper: !input occupancy_helper
+  lighting_automations: !input lighting_automations
+  sleepytime_raw: !input sleepytime
+  sleepytime: '{{ sleepytime_raw if sleepytime_raw is string else (sleepytime_raw
+    | first | default('''')) }}'
+  child_names: !input child_names
+  child_name: '{{ (child_names | string).split('','') | map(''trim'') | reject(''eq'',
+    '''') | first | default('''') }}'
+triggers:
+- trigger: conversation
+  command: !input im_here_phrases
+  id: im_here
+- trigger: conversation
+  command: !input keep_lights_phrases
+  id: keep_lights
+- trigger: conversation
+  command: !input child_clear_phrases
+  id: child_clear
+- trigger: conversation
+  command: !input sleepy_off_phrases
+  id: sleepy_off
+- trigger: conversation
+  command: !input resume_phrases
+  id: resume_auto
+conditions:
+- alias: Said to this area's satellite
+  condition: template
+  value_template: '{{ trigger.device_id is not none and trigger.device_id == device_id(satellite)
+    }}'
+actions:
+- variables:
+    heard: '{{ trigger.sentence | default('''') }}'
+    sleepy: '{{ sleepytime | length > 0 and is_state(sleepytime, ''on'') }}'
+- choose:
+  - alias: 1 I'm here, a move-in
+    conditions:
+    - condition: trigger
+      id: im_here
+    sequence:
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ area_key }}'
+        heard: '{{ heard }}'
+        kind: im_here
+        source: voice
+    - if:
+      - condition: template
+        value_template: '{{ sleepy }}'
+      then:
+      - set_conversation_response: Got it. Sleepytime is on, so the lights stay off.
+      else:
+      - set_conversation_response: Got it.
+  - alias: 2 Keep the lights on or off (NS-224, D-SAT-169), human-only action, manual
+      mode
+    conditions:
+    - condition: trigger
+      id: keep_lights
+    sequence:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: !input lighting_automations
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ area_key }}'
+        heard: '{{ heard }}'
+        kind: human
+        source: voice
+    - set_conversation_response: Okay, I'll leave the lights as they are.
+  - alias: 3 Child clear (only where the area has a child)
+    conditions:
+    - condition: trigger
+      id: child_clear
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ child_name | length > 0 }}'
+      then:
+      - event: area_occupancy_command
+        event_data:
+          area: '{{ area_key }}'
+          heard: '{{ heard }}'
+          kind: child_clear
+          source: voice
+      - set_conversation_response: Okay, the {{ child_name }} is clear.
+      else:
+      - set_conversation_response: This room has no child area to clear.
+  - alias: 4 Sleepytime off (deliberate)
+    conditions:
+    - condition: trigger
+      id: sleepy_off
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ sleepy }}'
+      then:
+      - alias: Sleepytime off through the shared Sleepytime script, source local (NS-230,
+          D-PRN-291, D-PRN-297)
+        action: script.area_sleepytime_set
+        data:
+          area: '{{ area_key }}'
+          sleepytime_helper: '{{ sleepytime }}'
+          state: 'off'
+          source: local
+          requested_by: '{{ log_name }} heard: {{ heard }}'
+      - event: area_occupancy_command
+        event_data:
+          area: '{{ area_key }}'
+          heard: '{{ heard }}'
+          kind: human
+          source: voice
+      - alias: A person ended Sleepytime (NS-190, kept by D-PRN-296; the lighting hanger's
+          L12 and any other hanger act on it)
+        event: area_occupancy_engine
+        event_data:
+          area: '{{ area_key }}'
+          kind: sleepytime_ended_by_person
+          source: voice
+      - set_conversation_response: Rise and shine. Sleepytime is off.
+      else:
+      - set_conversation_response: Sleepytime was already off.
+  - alias: 5 Resume auto lighting (NS-189)
+    conditions:
+    - condition: trigger
+      id: resume_auto
+    sequence:
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ area_key }}'
+        heard: '{{ heard }}'
+        kind: resume_auto
+        source: voice
+    - if:
+      - condition: template
+        value_template: '{{ sleepy }}'
+      then:
+      - set_conversation_response: Sleepytime is on, so the lights stay off, but automatic
+          lighting has been re-enabled.
+      else:
+      - set_conversation_response: Okay, back to automatic lighting.
+- action: logbook.log
+  data:
+    name: '{{ log_name }}'
+    entity_id: '{{ occupancy_helper }}'
+    message: 'Heard "{{ heard }}" on {{ satellite }}: {{ trigger.id }} sent to the
+      {{ area_key }} Occupancy Engine{{ '' (no child area: nothing sent)'' if trigger.id
+      == ''child_clear'' and child_name | length == 0 else '''' }}.'
