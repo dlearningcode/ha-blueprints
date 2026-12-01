@@ -20,7 +20,22 @@ blueprint:
     public file (generic examples, an empty Sensor expiries default; each instance
     lists its own); no change in behaviour.
 
-    Revision history (revisions 1 to 46, newest first): Area_Occupancy_Engine_CHANGELOG.md
+    Revision 47 (2026-11-29, card NS-230, D-PRN-290, D-PRN-291): the dark night
+    call is answered by any presence sensor in P or the child that is reporting
+    at the call (newly on, or held on when the call is due); the room is then kept
+    at Low with no watch while Sleepytime stays on. Sleepytime turned off counts
+    as a person''s sign only when it was declared local (the area_action event
+    that the shared Sleepytime script fires first, matched by context id); otherwise
+    a night watch that holds ends in the daytime courtesy call (or, with a presence sensor reporting, P''s watch at Low first), and a room kept
+    by a sensor goes to P''s watch at Low.
+
+    Revision 47 v4 (2026-11-29, D-PRN-295, D-PRN-293): at Low a sensor answers the
+    courtesy call once per stay; then only a person''s action or a Human only sensor
+    answers, until a Medium or High sign, a checkout or a move-in. A Sleepytime end
+    by a system source while a sleeper is held runs P''s watch for the watch after
+    the wake (default 20 min) at the area''s level, then the courtesy call.
+
+    Revision history (revisions 1 to 47, newest first): Area_Occupancy_Engine_CHANGELOG.md
     in the Claude Occupancy Project folder (Dropbox).'
   domain: automation
   author: Dion (built by Claude)
@@ -160,6 +175,16 @@ blueprint:
               - Weekday Early
               - Weekend Early
               sort: false
+        area_action_event:
+          name: Area action event
+          description: 'Revision 47 (D-PRN-291). The event a shared script fires BEFORE
+            it changes this area''s Sleepytime, with data area (the area key), action
+            sleepytime, state (on or off), source (local, remote or system) and requested_by.
+            source local is a human-only action in the area. A Sleepytime change with
+            no matching local event counts as remote.'
+          default: area_action
+          selector:
+            text: {}
         front_desk_wake_actions:
           name: Front desk wake actions
           description: 'E14 / E7 (rev 43, NS-218 part 2, D-PRN-253). Run after the
@@ -309,6 +334,21 @@ blueprint:
             number:
               min: 1.0
               max: 600.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        watch_after_wake_min:
+          name: Watch after the wake (minutes)
+          description: 'Revision 47 v4 (D-PRN-293). When Sleepytime is turned off by
+            a system source (the wake-up alarm, the 07:00 wake, the mode reset) while
+            the night watch or a sleeper kept by a sensor holds, P''s watch runs this
+            long at the area''s current level before the daytime courtesy call. Longer
+            than the wake-up ramp.'
+          default: 20
+          selector:
+            number:
+              min: 1.0
+              max: 120.0
               step: 1.0
               unit_of_measurement: min
               mode: box
@@ -1170,6 +1210,7 @@ variables:
   walker_lag_s: !input walker_lag_s
   rearm_merge_s: !input rearm_merge_s
   watch_low_min: !input watch_low_min
+  watch_after_wake_min: !input watch_after_wake_min
   watch_medium_min: !input watch_medium_min
   watch_night_min: !input watch_night_min
   last_action_helper: !input last_action_helper
@@ -1384,6 +1425,12 @@ triggers:
     area: !input area_key
     kind: resume_auto
   id: cmd_resume
+- trigger: event
+  event_type: !input area_action_event
+  event_data:
+    area: !input area_key
+    action: sleepytime
+  id: area_action
 - triggers: !input inner_switch_triggers
 - trigger: state
   entity_id: !input outer_switches
@@ -1458,7 +1505,7 @@ actions:
       slot_limit[i] | int(120) %}{% endif %}{% endfor %}{% set m = ns.m if ns.m >
       0 else 120 %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
     n1_keys: '{{ [''1'', ''2'', ''3'', ''4'', ''q'', ''md'', ''nw'', ''cc'', ''cs'',
-      ''mv'', ''pp''] }}'
+      ''mv'', ''pp'', ''nk'', ''lc'', ''ls'', ''ma''] }}'
     n1_vword: '{{ {''E'': ''ENDED IN P'', ''X'': ''EXITED P'', ''B'': ''BOTH'', ''K'':
       ''PEEK'', ''U'': ''UNCLEAR'', ''I'': ''INTO THE CHILD'', ''O'': ''OUT OF THE
       CHILD'', ''S'': ''STAYED IN THE CHILD'', ''Q'': ''PEEK AT THE CHILD'', ''Y'':
@@ -1479,6 +1526,8 @@ actions:
     hold_active: '{{ is_state(hold_timer, ''active'') }}'
     question_open: '{{ is_state(question_timer, ''active'') }}'
     courtesy_active: '{{ is_state(courtesy_timer, ''active'') }}'
+    aa_src: '{{ (trigger.event.data.source | default('''') | string | lower) if trigger.id == ''area_action'' else '''' }}'
+    aa_local: '{{ aa_src == ''local'' }}'
     child_limit_state: '{{ states(child_limit_timer) }}'
     g_on_now: '{{ g_all | select(''is_state'', ''on'') | list }}'
     m_on_now: '{{ m_sensors | select(''is_state'', ''on'') | list }}'
@@ -2288,6 +2337,12 @@ actions:
       value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
         and e13_act_on and sleepy }}'
     sequence:
+    - alias: 'rev 47 (NS-230): the engine''s own act is a person at the light (Q3): the story says so (ls e, lc empty) BEFORE Sleepytime goes off, so LIGHTS OUT OFF reads it as local'
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | combine({''lc'': '''', ''ls'': ''e''}) | to_json }}'
     - action: input_boolean.turn_off
       target:
         entity_id: '{{ sleepytime }}'
@@ -2295,7 +2350,7 @@ actions:
       data:
         name: '{{ log_name }}'
         message: 'E13 SLEEPYTIME OFF (act): {{ trig_ent if e13_light_trig else ''outer
-          ON press'' }} on with no Home Assistant cause in {{ mode_now }}'
+          ON press'' }} on with no Home Assistant cause in {{ mode_now }} (local: the engine''s own act)'
         entity_id: '{{ occupancy_helper }}'
   - alias: E13 STATE -> Sleepytime on when a protected mode begins
     conditions:
@@ -2386,6 +2441,23 @@ actions:
         entity_id: !input action_log_notify
       data:
         message: '{{ act_line }}'
+- alias: 'rev 47 (NS-230, D-PRN-291) AREA ACTION: a declared Sleepytime change records
+    its source and context (the shared script fires this event, then sets the helper
+    in the same run, so the helper change carries the same context id)'
+  if:
+  - condition: template
+    value_template: '{{ trigger.id == ''area_action'' and aa_src in [''local'', ''remote'', ''system''] }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | combine({''lc'': ''c'' ~ (trigger.event.context.id | string)[-12:], ''ls'': aa_src[0]}) | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'AREA ACTION (rev 47): Sleepytime {{ trigger.event.data.state | default(''?'') }} declared {{ aa_src }} by {{ trigger.event.data.requested_by | default(''?'') }}{{ ''; a human-only action in the area'' if aa_local else ''; not a sign of anyone in the area'' }}'
+      entity_id: '{{ occupancy_helper }}'
 - choose:
   - alias: 'VOICE CONTEXT (rev 40, NS-207): a state change of this area''s voice satellite:
       keep the last three context ids so that a light change made by HA voice (no
@@ -2446,7 +2518,7 @@ actions:
         data:
           value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
             if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
-            | rejectattr(''0'', ''in'', [''cc'', ''cs'', ''nw'']) | list) | to_json
+            | rejectattr(''0'', ''in'', [''cc'', ''cs'', ''nw'', ''nk'', ''ma'', ''ls'']) | list) | to_json
             }}'
       - action: logbook.log
         data:
@@ -2497,8 +2569,8 @@ actions:
       covers one or more held answers (the story helper key cc: p = P''s watch or
       P''s checkout path, n = the night watch, c = the child''s watch, t = the take-back;
       upper case = answered). Each is kept only by an answer from its own space: an
-      action, or a P sensor or a W-only sensor, answers p and t; an action answers
-      n (the night call is dark and takes no sensor); the child''s own X answers c.
+      action, or a P sensor or a W-only sensor, answers p and t (at Low, a sensor answers once per stay, D-PRN-295); an action, or a presence sensor in P or the child
+      reporting at the call, answers n (rev 47); the child''s own X answers c.
       When every instance is answered the call ends; otherwise it runs to its end
       (E7)'
     conditions:
@@ -2519,6 +2591,9 @@ actions:
       - x_on_2
       - x_on_3
       - x_on_4
+      - area_action
+    - condition: template
+      value_template: '{{ trigger.id != ''area_action'' or aa_local }}'
     - condition: template
       value_template: '{{ courtesy_active }}'
     - condition: template
@@ -2533,7 +2608,7 @@ actions:
           p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list)
           }}'
         a6_ans: '{{ ''human'' if (trigger.id in [''human_inner'', ''cmd_human'', ''cmd_child_clear'',
-          ''resume_auto'', ''cmd_resume''] or (vx_on and vx_verdict == ''high''))
+          ''resume_auto'', ''cmd_resume''] or aa_local or (vx_on and vx_verdict == ''high''))
           else (''medium'' if (trigger.id == ''cmd_medium'' or (vx_on and vx_verdict
           == ''medium'')) else ''witness'') }}'
         a6_who: '{{ (trigger.event.data.sensor | default('''')) if trigger.id == ''answered''
@@ -2543,18 +2618,24 @@ actions:
         a6_space: '{{ ''c'' if a6_who in child_x_all else (''x'' if (a6_who in (slot_x
           | sum(start=[])) and a6_who not in child_x_all) else ''p'') }}'
         a6_cc: '{{ a6_sx.get(''cc'', '''') | string }}'
+        a6_ma: '{{ a6_sx.get(''ma'', 0) | int(0) == 1 }}'
+        a6_mlock: '{{ a6_ans == ''witness'' and level_rank == 1 and a6_ma }}'
     - variables:
         a6_new: '{% set z = namespace(s='''') %}{% for ch in a6_cc %}{% if ch == ch
           | upper %}{% set z.s = z.s ~ ch %}{% elif ch == ''c'' and a6_space == ''c''
           %}{% set z.s = z.s ~ ''C'' %}{% elif ch in [''p'', ''t''] and a6_space ==
-          ''p'' %}{% set z.s = z.s ~ (ch | upper) %}{% elif ch == ''n'' and a6_ans
-          in [''human'', ''medium''] %}{% set z.s = z.s ~ ''N'' %}{% else %}{% set
+          ''p'' and not a6_mlock %}{% set z.s = z.s ~ (ch | upper) %}{% elif ch == ''n'' and (a6_ans
+          in [''human'', ''medium''] or (a6_ans == ''witness'' and a6_space in [''p'',
+          ''c''] and (trigger.id == ''answered'' or n1_kind in [''m_on'', ''w_on'',
+          ''x_on'']))) %}{% set z.s = z.s ~ ''N'' %}{% else %}{% set
           z.s = z.s ~ ch %}{% endif %}{% endfor %}{{ z.s }}'
     - variables:
         a6_done: '{{ a6_new | length > 0 and a6_new == a6_new | upper }}'
         a6_took: '{% set z = namespace(s='''') %}{% for i in range(a6_cc | length)
           %}{% if a6_cc[i] != a6_new[i] %}{% set z.s = z.s ~ a6_new[i] %}{% endif
           %}{% endfor %}{{ z.s }}'
+        a6_mset: '{{ a6_ans == ''witness'' and level_rank == 1 and (a6_took | select(''in'', [''P'', ''T'']) | list | count > 0) }}'
+        a6_nk: '{{ ''N'' in a6_took and a6_ans == ''witness'' }}'
     - alias: 'E6 the answer keeps P (p, t, n): occupancy on if it was not (the take-back
         answered = registered, D-PRN-267) at the answer''s level (an action High or
         Medium, a sensor Low); a registered area is raised by an action'
@@ -2575,16 +2656,16 @@ actions:
           select_entity: !input confidence_select
           level: '{{ {''human'': ''High'', ''medium'': ''Medium''}.get(a6_ans, ''Low'')
             }}'
-          direct: false
+          direct: '{{ a6_nk and level_rank == 3 }}'
     - alias: E6 write the answered instances (the call ends when all are answered)
       action: input_text.set_value
       target:
         entity_id: !input transition_story
       data:
-        value: '{{ (dict(a6_sx.items() | rejectattr(''0'', ''in'', [''cc'', ''nw''])
+        value: '{{ (dict(a6_sx.items() | rejectattr(''0'', ''in'', ([''cc'', ''nw''] + ((([''ma''] + ([''ls''] if (a6_sx.get(''ls'', '''') | string) == ''w'' else [])) if a6_ans in [''human'', ''medium''] else []))))
           | list) | combine({} if a6_done else {''cc'': a6_new}) | combine({''nw'':
           1} if (a6_sx.get(''nw'', 0) | int(0) == 1 and ''N'' not in a6_took) else
-          {})) | to_json }}'
+          {}) | combine({''nk'': 1} if a6_nk else {}) | combine({''ma'': 1} if a6_mset else {})) | to_json }}'
     - alias: 'E6 an answer from P (p, t, n) is someone in P: P EMPTY off if it is
         on (the held setting stays for the lighting hanger, L6)'
       if:
@@ -2611,7 +2692,7 @@ actions:
           of the call {{ a6_cc }}; {{ ''every instance answered: the call ends, each
           answered watch restarts'' if a6_done else ''the call runs on for '' ~ (a6_new
           | select(''in'', [''p'', ''n'', ''c'', ''t'']) | join) }}; level {{ states(confidence_select)
-          }}'
+          }}{{ ''; the night call was answered by a sensor: kept at Low under Sleepytime, no watch while Sleepytime stays on (nk)'' if a6_nk else '''' }}{{ "; motion answered once at Low (ma): the next call at Low takes only a person''s action or a Human only sensor (D-PRN-295)" if a6_mset else "" }}{{ "; " ~ a6_who ~ " did not answer: motion has already answered once at Low in this stay (ma)" if (a6_mlock and a6_took | length == 0) else "" }}'
         entity_id: '{{ occupancy_helper }}'
   - alias: 'E6 ignored: answered event with no courtesy call running'
     conditions:
@@ -2817,7 +2898,7 @@ actions:
         data:
           value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
             if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
-            | rejectattr(''0'', ''in'', [''q'', ''md'', ''nw'', ''cc'', ''cs'', ''pp''])
+            | rejectattr(''0'', ''in'', ([''q'', ''md'', ''nw'', ''nk'', ''cc'', ''cs'', ''pp'', ''ma''] + ([''ls''] if ((p if p is mapping else {}).get(''ls'', '''') | string) == ''w'' else [])))
             | list) | to_json }}'
       - action: logbook.log
         data:
@@ -2851,6 +2932,9 @@ actions:
       - cmd_resume
       - voice_idle
       - alexa_heard
+      - area_action
+    - condition: template
+      value_template: '{{ trigger.id != ''area_action'' or aa_local }}'
     - condition: template
       value_template: '{{ not courtesy_active }}'
     - condition: template
@@ -3079,13 +3163,13 @@ actions:
       - action: timer.cancel
         target:
           entity_id: !input courtesy_timer
-      - action: input_text.set_value
-        target:
-          entity_id: !input transition_story
-        data:
-          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
-            if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
-            | rejectattr(''0'', ''in'', [''cc'', ''cs'']) | list) | to_json }}'
+    - alias: 'rev 47 (NS-230): Lights out on: a sleeper is High again and the Sleepytime
+        declaration is spent (nk, lc, ls end; cc and cs end too when a call was running)'
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', ([''cc'', ''cs'', ''nk'', ''lc'', ''ls''] if courtesy_active else [''nk'', ''lc'', ''ls''])) | list) | to_json }}'
     - alias: E8 In the child -> pause the child's watch (the flag stays)
       if:
       - condition: template
@@ -3108,24 +3192,44 @@ actions:
       id:
       - sleep_off
     sequence:
-    - alias: 'rev 44: Sleepytime off ends the night watch (P''s watch goes back to
-        its level at the end of the run); a person turning Sleepytime off while a
-        courtesy call runs answers it (no parent context, as revision 43): the call
-        ends, every instance kept'
+    - alias: 'rev 47 (NS-230, D-PRN-291): where did Sleepytime off come from? local only
+        when the area_action event for this area carried the same context id (lc, ls),
+        or the engine''s own E13 act (ls e)'
       variables:
-        lo_person: '{{ trigger.to_state is not none and trigger.to_state.context.parent_id
-          is none }}'
-    - action: input_text.set_value
+        lo_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+        lo_ctx: '{{ (''c'' ~ (trigger.to_state.context.id | string)[-12:]) if trigger.to_state is not none else '''' }}'
+    - variables:
+        lo_src: '{{ ''local'' if lo_sx.get(''ls'', '''') == ''e'' else ({''l'': ''local'', ''r'': ''remote'', ''s'': ''system''}.get(lo_sx.get(''ls'', ''''), ''undeclared'') if (lo_ctx | string | length > 0 and (lo_sx.get(''lc'', '''') | string) == (lo_ctx | string)) else ''undeclared'') }}'
+        lo_nw: '{{ lo_sx.get(''nw'', 0) | int(0) == 1 }}'
+        lo_nk: '{{ lo_sx.get(''nk'', 0) | int(0) == 1 }}'
+        lo_ncall: '{{ ''n'' in (lo_sx.get(''cc'', '''') | string) }}'
+        lo_local: '{{ lo_src == ''local'' }}'
+    - variables:
+        lo_held: '{{ (m_sensors + w_only_m + child_x_all) | select(''is_state'', ''on'') | list }}'
+        lo_wake: '{{ (lo_nw or lo_nk) and lo_src == ''system'' and not lo_ncall and registered }}'
+        lo_keep: '{{ lo_nw and not lo_local and not lo_ncall and registered and lo_held | count > 0 and not lo_wake }}'
+    - variables:
+        lo_mbe: '{{ lo_nw and not lo_local and not lo_ncall and registered and not lo_keep and not lo_wake }}'
+    - alias: 'rev 47: Sleepytime off ends the night watch and the kept sleeper and spends
+        the declaration (nw, nk, lc, ls); a local change while a call runs answers
+        it (cc, cs end); a night watch that holds with no local sign asks the daytime
+        courtesy call (cs p) at the end of the run'
+      action: input_text.set_value
       target:
         entity_id: !input transition_story
       data:
-        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
-          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'',
-          ''in'', ([''nw'', ''cc'', ''cs''] if (courtesy_active and lo_person) else
-          [''nw''])) | list) | to_json }}'
+        value: '{% set p = states(transition_story) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', ([''nw'', ''nk'', ''lc'', ''ls'', ''cc'', ''cs''] if (courtesy_active and lo_local) else [''nw'', ''nk'', ''lc'', ''ls''])) | list) %}{{ d | combine({''cs'': (d.get(''cs'', '''') | string) ~ ''p''} if lo_mbe else {}) | combine({''ls'': ''w''} if lo_wake else {}) | to_json }}'
+    - alias: 'rev 47 v2 (F1): the night watch ends, so its clock stops now (a paused night-watch timer would otherwise be left; THE WATCH starts P''s watch fresh when wanted)'
+      if:
+      - condition: template
+        value_template: '{{ lo_nw }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input quiet_timer
     - if:
       - condition: template
-        value_template: '{{ courtesy_active and lo_person }}'
+        value_template: '{{ courtesy_active and lo_local }}'
       then:
       - action: timer.cancel
         target:
@@ -3133,10 +3237,40 @@ actions:
       - action: logbook.log
         data:
           name: '{{ log_name }}'
-          message: 'E8 LIGHTS OUT OFF (rev 44): Sleepytime turned off by a person
-            while a courtesy call was running: answered, the call ends, the area is
-            kept; level {{ states(confidence_select) }}'
+          message: 'E8 LIGHTS OUT OFF (rev 47): Sleepytime turned off locally while a courtesy call was running: answered, the call ends, the area is kept'
           entity_id: '{{ occupancy_helper }}'
+    - alias: 'rev 47: a local Sleepytime change is a human-only action (the area_action run did this for the shared script; E13 does it here): occupancy on, High'
+      if:
+      - condition: template
+        value_template: '{{ lo_local }}'
+      then:
+      - if:
+        - condition: template
+          value_template: '{{ not is_state(occupancy_helper, ''on'') }}'
+        then:
+        - action: input_boolean.turn_on
+          target:
+            entity_id: !input occupancy_helper
+      - action: !input rank_guard_script
+        data:
+          select_entity: !input confidence_select
+          level: High
+          direct: false
+    - alias: 'rev 47 v3 (G2): Sleepytime ended with no local sign while a sensor reports: kept at Low (a Medium from a person''s sign is kept), no courtesy call request; THE WATCH starts P''s watch at Low at the end of the run'
+      if:
+      - condition: template
+        value_template: '{{ lo_keep }}'
+      then:
+      - action: !input rank_guard_script
+        data:
+          select_entity: !input confidence_select
+          level: Low
+          direct: '{{ level_rank == 3 }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'E8 LIGHTS OUT OFF (rev 47): source {{ lo_src }}{{ ''; the night watch ends'' if lo_nw else '''' }}{{ ''; not a sign of anyone in the area: MAY BE EMPTY, the daytime courtesy call follows'' if lo_mbe else '''' }}{{ "; the kept sleeper ends: P''s watch at " ~ states(confidence_select) ~ " follows" if (lo_nk and not lo_local and not lo_mbe and not lo_wake) else "" }}{{ "; " ~ (lo_held | join(", ")) ~ " reporting: kept at Low, P''s watch at Low follows, then the courtesy call (Q1 (a))" if lo_keep else "" }}{{ ("; a system wake while " ~ ("the night watch" if lo_nw else "a sleeper kept by a sensor") ~ " held: the level stays " ~ states(confidence_select) ~ ", P''s watch runs " ~ watch_after_wake_min ~ " min (the watch after the wake), then the courtesy call (D-PRN-293)") if lo_wake else "" }}'
+        entity_id: '{{ occupancy_helper }}'
     - choose:
       - alias: 'E8 LIGHTS OUT OFF while In the child: resume the child''s watch'
         conditions:
@@ -3190,28 +3324,52 @@ actions:
           }}'
     - variables:
         w9_nw: '{{ w9_sx.get(''nw'', 0) | int(0) == 1 }}'
+        w9_held: '{{ (m_sensors + w_only_m + child_x_all) | select(''is_state'', ''on'') | list }}'
+        w9_nk: '{{ w9_nw and w9_held | count > 0 }}'
+        w9_wk: '{{ (w9_sx.get(''ls'', '''') | string) == ''w'' }}'
     - choose:
       - alias: 'P''s watch ran out: registered, P EMPTY off, below High (or the night
           watch)'
         conditions:
         - condition: template
           value_template: '{{ registered and not stepped and (level_rank in [1, 2]
-            or w9_nw) }}'
+            or w9_nw or w9_wk) }}'
         sequence:
-        - action: input_text.set_value
-          target:
-            entity_id: !input transition_story
-          data:
-            value: '{{ w9_sx | combine({''cs'': (w9_sx.get(''cs'', '''') | string)
-              ~ (''n'' if w9_nw else ''p'')}) | to_json }}'
-        - action: logbook.log
-          data:
-            name: '{{ log_name }}'
-            message: 'P''S WATCH RAN OUT (rev 44, Part 4.3): {{ ''the night watch
-              ('' ~ watch_night_min ~ '' min)'' if w9_nw else states(confidence_select)
-              ~ '' watch'' }} with no fresh sign from P; the courtesy call follows
-              at the end of the run'
-            entity_id: '{{ occupancy_helper }}'
+        - if:
+          - condition: template
+            value_template: '{{ w9_nk }}'
+          then:
+          - action: input_text.set_value
+            target:
+              entity_id: !input transition_story
+            data:
+              value: '{{ dict(w9_sx.items() | rejectattr(''0'', ''in'', [''nw'']) | list) | combine({''nk'': 1}) | to_json }}'
+          - alias: Guard Low DIRECT (a sensor answers the dark night call at once; D-PRN-140)
+            action: !input rank_guard_script
+            data:
+              select_entity: !input confidence_select
+              level: Low
+              direct: '{{ level_rank == 3 }}'
+          - action: logbook.log
+            data:
+              name: '{{ log_name }}'
+              message: 'P''S WATCH RAN OUT (rev 47): the night watch ({{ watch_night_min }} min) is due and {{ w9_held | join('', '') }} {{ ''is'' if w9_held | count == 1 else ''are'' }} reporting: the dark call is answered at once (D-PRN-253 10:28 ruling 3); kept at Low under Sleepytime, no watch while Sleepytime stays on (nk)'
+              entity_id: '{{ occupancy_helper }}'
+          else:
+          - action: input_text.set_value
+            target:
+              entity_id: !input transition_story
+            data:
+              value: '{{ (dict(w9_sx.items() | rejectattr(''0'', ''in'', [''ls''] if w9_wk else []) | list) | combine({''cs'': (w9_sx.get(''cs'', '''') | string)
+                ~ (''n'' if w9_nw else ''p'')})) | to_json }}'
+          - action: logbook.log
+            data:
+              name: '{{ log_name }}'
+              message: 'P''S WATCH RAN OUT (rev 44, Part 4.3): {{ ''the night watch
+                ('' ~ watch_night_min ~ '' min)'' if w9_nw else (''the watch after the wake ('' ~ watch_after_wake_min ~ '' min)'' if w9_wk else states(confidence_select)
+                ~ '' watch'') }} with no fresh sign from P; the courtesy call follows
+                at the end of the run'
+              entity_id: '{{ occupancy_helper }}'
       default:
       - action: logbook.log
         data:
@@ -3256,14 +3414,27 @@ actions:
           %}{% endfor %}{{ z.t }}'
         e10_call: '{{ (e10_fix.get(''cc'', '''') | string | lower) if not courtesy_active
           else '''' }}'
+        e10_held: '{{ (m_sensors + w_only_m + child_x_all) | select(''is_state'', ''on'') | list }}'
+        e10_nk: '{{ ''n'' in e10_call and e10_held | count > 0 }}'
+        e10_call2: '{{ e10_call | replace(''n'', '''') if e10_nk else e10_call }}'
     - action: input_text.set_value
       target:
         entity_id: !input transition_story
       data:
-        value: '{{ (dict(e10_fix.items() | rejectattr(''0'', ''in'', ([''cc''] if
-          e10_call | length > 0 else [])) | list) | combine({''cs'': (e10_fix.get(''cs'',
-          '''') | string) ~ e10_call} if e10_call | length > 0 else {})) | to_json
+        value: '{{ (dict(e10_fix.items() | rejectattr(''0'', ''in'', (([''cc''] if
+          e10_call | length > 0 else []) + ([''nw''] if e10_nk else []))) | list) | combine({''cs'': (e10_fix.get(''cs'',
+          '''') | string) ~ e10_call2} if e10_call2 | length > 0 else {}) | combine({''nk'': 1} if e10_nk else {})) | to_json
           }}'
+    - alias: 'rev 47 v4 (review N-4): a held presence sensor answers the dark night call at once: Low DIRECT (as W9''s nk branch)'
+      if:
+      - condition: template
+        value_template: '{{ e10_nk }}'
+      then:
+      - action: !input rank_guard_script
+        data:
+          select_entity: !input confidence_select
+          level: Low
+          direct: '{{ level_rank == 3 }}'
     - if:
       - condition: template
         value_template: '{{ e10_hold_at | float(0) > 0 }}'
@@ -3303,8 +3474,8 @@ actions:
         message: 'E10 startup (rev 44): stories {{ e10_fix | to_json }}; hold timer
           {{ ''set'' if e10_hold_at | float(0) > 0 else ''not needed'' }}, Question
           timer {{ ''set'' if e10_w_at | float(0) > 0 else ''not needed'' }}{{ '';
-          the call '' ~ e10_call ~ '' is asked again'' if e10_call | length > 0 else
-          '''' }}; registered {{ registered }}, level rank {{ level_rank }}, P EMPTY
+          the call '' ~ e10_call2 ~ '' is asked again'' if e10_call2 | length > 0 else
+          '''' }}{{ ('';'' ~ '' '' ~ (e10_held | join('', '')) ~ '' reporting: the dark night call is answered at once (nk, review N-4)'') if e10_nk else '''' }}; registered {{ registered }}, level rank {{ level_rank }}, P EMPTY
           {{ stepped }}, In the child {{ in_child }}'
         entity_id: '{{ occupancy_helper }}'
   - alias: 'THE CHILD''S WATCH RUNS OUT (rev 44, Part 4; was E12): the child hold
@@ -3344,6 +3515,20 @@ actions:
           message: 'The child''s watch ran out but In the child {{ in_child }}, Sleepytime
             {{ sleepy }}: nothing to ask'
           entity_id: '{{ occupancy_helper }}'
+  - alias: 'rev 47 (NS-230, D-PRN-291) AREA ACTION that is not local (remote, system or
+      undeclared): recorded above, nothing else changes here'
+    conditions:
+    - condition: trigger
+      id:
+      - area_action
+    - condition: template
+      value_template: '{{ not aa_local }}'
+    sequence:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'AREA ACTION (rev 47): {{ aa_src if aa_src else ''undeclared'' }} Sleepytime request recorded; nothing else changes here'
+        entity_id: '{{ occupancy_helper }}'
   default:
   - alias: 'rev 41 (NS-208): an HA voice or Alexa run that counts for nothing: a logbook
       line only'
@@ -3732,7 +3917,7 @@ actions:
     ea_act: '{{ trigger.id in [''cmd_im_here'', ''human_inner'', ''cmd_human'', ''resume_auto'',
       ''cmd_resume'', ''cmd_medium''] or (vx_on and vx_verdict in [''high'', ''medium''])
       or (n1_kind in [''m_on'', ''w_on''] and not n1_merge and trig_ent in he_g_list)
-      }}'
+      or aa_local }}'
     ea_hand: '{{ trigger.id in [''human_inner'', ''resume_auto'', ''cmd_resume'']
       or (vx_on and (vx_changed | select(''in'', pause_lights) | list | count) > 0)
       }}'
@@ -3771,6 +3956,7 @@ actions:
 - if:
   - condition: template
     value_template: '{{ (ea_sx.get(''md'', 0) | int(0) == 1 and ea_light) or (ea_sx.get(''nw'',
+      0) | int(0) == 1 and ea_act and trigger.id not in [''m_on'', ''w_on'']) or (ea_sx.get(''nk'',
       0) | int(0) == 1 and ea_act and trigger.id not in [''m_on'', ''w_on'']) }}'
   then:
   - action: input_text.set_value
@@ -3778,7 +3964,7 @@ actions:
       entity_id: !input transition_story
     data:
       value: '{{ dict(ea_sx.items() | rejectattr(''0'', ''in'', ([''md''] if ea_light
-        else []) + ([''nw''] if (ea_act and trigger.id not in [''m_on'', ''w_on''])
+        else []) + ([''nw'', ''nk''] if (ea_act and trigger.id not in [''m_on'', ''w_on''])
         else [])) | list) | to_json }}'
   - if:
     - condition: template
@@ -3796,7 +3982,7 @@ actions:
         0) | int(0) == 1 and ea_light) else '''' }}{{ '' NIGHT WATCH ENDS (rev 44,
         Part 4.1): '' ~ trigger.id ~ '' (an action by a person)'' if (ea_sx.get(''nw'',
         0) | int(0) == 1 and ea_act and trigger.id not in [''m_on'', ''w_on'']) else
-        '''' }}'
+        '''' }}{{ '' KEPT SLEEPER ENDS (rev 47): '' ~ trigger.id ~ '' (an action by a person)'' if (ea_sx.get(''nk'', 0) | int(0) == 1 and ea_act and trigger.id not in [''m_on'', ''w_on'']) else '''' }}'
       entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) THE COURTESY CALL, the only prompt (Parts 4.3, 4.5): the requests
     of this run (story helper key cs) start one call, or join the call already running
@@ -3835,7 +4021,8 @@ actions:
         duration: '{{ d_courtesy }}'
     - alias: 'Run the courtesy call script (checkout mode, the only mode): P''s sensors
         and the W-only sensors answer for P; the child''s X answers for the child;
-        the night call is dark and takes no sensor; no flash in a manually dark area'
+        the night call is dark; the engine itself takes a sensor in P or the child as its
+        answer (rev 47); no flash in a manually dark area'
       action: script.turn_on
       target:
         entity_id: !input courtesy_script
@@ -3871,9 +4058,12 @@ actions:
       entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) THE WATCH (Part 4), part 1: one watch per held answer. P''s
     watch (the Quiet timer) runs while P is registered at Low or Medium and P EMPTY
-    is off; the night watch (the same timer at the night limit) while the night watch
+    is off, and not while a sensor keeps a sleeper under Sleepytime (nk, rev 47);
+    the night watch (the same timer at the night limit) while the night watch
     holds; the child''s watch (the child hold limit timer) while In the child is on.
-    A watch does not run while a courtesy call is asking about it'
+    A watch does not run while a courtesy call is asking about it; after a system
+    wake while a sleeper was held, P''s watch runs the watch after the wake at any
+    level (ls w, rev 47 v4)'
   variables:
     wt_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p
       is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
@@ -3889,14 +4079,20 @@ actions:
 - variables:
     wt_cc: '{{ wt_sx.get(''cc'', '''') | string }}'
     wt_nw: '{{ wt_sx.get(''nw'', 0) | int(0) == 1 }}'
+    wt_nk: '{{ wt_sx.get(''nk'', 0) | int(0) == 1 }}'
+    wt_wk: '{{ (wt_sx.get(''ls'', '''') | string) == ''w'' }}'
     wt_rank: '{{ {''Low'': 1, ''Medium'': 2, ''High'': 3}.get(wt_lvl, 0) }}'
+    wt_wkend: '{{ wt_wk and (wt_rank > level_rank or ea_act) }}'
+    wt_wk2: '{{ wt_wk and not wt_wkend }}'
 - variables:
-    wt_want_p: '{{ wt_reg and wt_lvl in [''Low'', ''Medium''] and not wt_mark and
-      not wt_nw and ''p'' not in wt_cc }}'
+    wt_want_p: '{{ (wt_reg and wt_lvl in [''Low'', ''Medium''] and not wt_mark and
+      not wt_nw and not (wt_nk and has_sleepytime and is_state(sleepytime, ''on''))
+      and ''p'' not in wt_cc) or (wt_wk2 and wt_reg and wt_lvl in [''Low'', ''Medium'',
+      ''High''] and not wt_mark and not wt_nw and ''p'' not in wt_cc) }}'
     wt_want_n: '{{ wt_reg and wt_nw and not wt_mark and ''n'' not in wt_cc }}'
     wt_want_c: '{{ wt_flag and ''c'' not in wt_cc }}'
-    wt_dur_p: '{% set m = (watch_medium_min if wt_lvl == ''Medium'' else watch_low_min)
-      | int(5) %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
+    wt_dur_p: '{% set m = (watch_after_wake_min | int(20)) if wt_wk2 else ((watch_medium_min
+      if wt_lvl == ''Medium'' else watch_low_min) | int(5)) %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
     wt_dur_n: '{% set m = watch_night_min | int(10) %}{{ ''%02d:%02d:00'' | format(m
       // 60, m % 60) }}'
 - variables:
@@ -3906,6 +4102,21 @@ actions:
       or act_base | length > 0))) }}'
     wt_refresh_c: '{{ wt_want_c and wt_c == ''active'' and n1_kind in [''x_on'', ''g_on'']
       and n in child_slots }}'
+- alias: 'rev 47 v4 (D-PRN-295, D-PRN-293): a Medium or High sign ends ma (the one motion answer at Low is available again); a raise in this run or a person''s action ends the watch after the wake (ls w)'
+  if:
+  - condition: template
+    value_template: '{{ (wt_sx.get(''ma'', 0) | int(0) == 1 and wt_rank >= 2) or wt_wkend }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', (([''ma''] if wt_rank >= 2 else []) + ([''ls''] if wt_wkend else []))) | list) | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'D-PRN-295 / D-PRN-293 (rev 47 v4): a Medium or High sign: {{ ((["the one motion answer at Low is available again"] if (wt_sx.get("ma", 0) | int(0) == 1 and wt_rank >= 2) else []) + (["the watch after the wake ends"] if wt_wkend else [])) | join("; ") }}'
+      entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) THE WATCH, part 2: P''s watch'
   choose:
   - alias: 'P''s watch starts (idle) or is refreshed by a fresh sign from P: at Low
