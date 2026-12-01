@@ -35,7 +35,24 @@ blueprint:
     by a system source while a sleeper is held runs P''s watch for the watch after
     the wake (default 20 min) at the area''s level, then the courtesy call.
 
-    Revision history (revisions 1 to 47, newest first): Area_Occupancy_Engine_CHANGELOG.md
+    Revision 47.1 (2026-12-01, card NS-232): a watch (P''s or the child''s) that runs
+    out while a story in P is still open waits for that story''s quiet read, at most
+    until the story''s own end (its hold plus W), then the call is asked as usual
+    (D-PRN-298); the transition reader reads an exit story that came from beyond,
+    with an X already on at a later G that joined the story and nobody still reporting
+    on either side at the close, as UNCLEAR (W, then the courtesy call), and a joined
+    G resets the settle for the started-again evidence (D-PRN-272); once Human entry
+    is on, a registration or keep from a story, the quiet read or a sensor''s answer
+    to the take-back call is at least Medium, and a child transition never lowers
+    the level (D-PRN-299); an outer switch press made while its transition''s story
+    is open joins that story (D-PRN-274; the story key is handled as text). A story
+    cut by the next G at the same transition takes no action at the cut except switching
+    a flag off as its read says (an OUT OF THE CHILD read clears In the child and P
+    EMPTY); it never switches a flag on, registers, pauses or darkens, and the newer
+    story decides the rest (D-PRN-219, D-PRN-286). Sleepytime handling is unchanged
+    from revision 47.
+
+    Revision history (revisions 1 to 47.1, newest first): Area_Occupancy_Engine_CHANGELOG.md
     in the Claude Occupancy Project folder (Dropbox).'
   domain: automation
   author: Dion (built by Claude)
@@ -1505,7 +1522,7 @@ actions:
       slot_limit[i] | int(120) %}{% endif %}{% endfor %}{% set m = ns.m if ns.m >
       0 else 120 %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
     n1_keys: '{{ [''1'', ''2'', ''3'', ''4'', ''q'', ''md'', ''nw'', ''cc'', ''cs'',
-      ''mv'', ''pp'', ''nk'', ''lc'', ''ls'', ''ma''] }}'
+      ''mv'', ''pp'', ''nk'', ''lc'', ''ls'', ''ma'', ''r''] }}'
     n1_vword: '{{ {''E'': ''ENDED IN P'', ''X'': ''EXITED P'', ''B'': ''BOTH'', ''K'':
       ''PEEK'', ''U'': ''UNCLEAR'', ''I'': ''INTO THE CHILD'', ''O'': ''OUT OF THE
       CHILD'', ''S'': ''STAYED IN THE CHILD'', ''Q'': ''PEEK AT THE CHILD'', ''Y'':
@@ -1647,8 +1664,8 @@ actions:
       else (''I'' if pB else ''U'')) -%}{%- endif -%} {%- else -%} {%- if sf == ''p''
       -%}{%- set v = ''B'' if (fB and pP) else (''X'' if fB else (''E'' if pP else
       ''U'')) -%} {%- elif sf == ''b'' -%}{# Opus ruling Q3(b): an X after the last
-      G while P still reports meets neither line of 1.7: UNCLEAR, W decides #}{%-
-      set v = ''E'' if (fP and not bk) else (''K'' if (bk and not pP) else ''U'')
+      G while P still reports meets neither line of 1.7: UNCLEAR, W decides; rev 47.1 (R-122 a, D-PRN-272, JUDGMENT_v3 rule 3 and Part 2): an X already on at the last G (bit 1024) with nobody still reporting on either side at the close is UNCLEAR, not ENDED IN P #}{%-
+      set v = ''E'' if (fP and not bk and not (bit(b, 1024) == ''1'' and not pP and not pB)) else (''K'' if (bk and not pP) else ''U'')
       -%} {%- else -%}{# D-PRN-284 item 6, D-PROC-144: no side active before the
       G: X after the G and P reporting = BOTH; P reporting, or P fired with no X =
       ENDED IN P; X only = PEEK; else UNCLEAR #}{%- set v = ''B'' if (fB and pP) else
@@ -1692,7 +1709,7 @@ actions:
       and cur[0] == ''w'' -%} {%- set _f = finish(k, true) -%} {%- endif -%} {%- if
       join -%} {%- set b = cur[6] | int(0) -%} {%- set b = (b - 4) if bit(b, 4) ==
       ''1'' else b -%} {%- set b = (b + 32) if (trig_ent in he_g_list and bit(b, 32)
-      == ''0'') else b -%} {%- set ns.sx = ns.sx | combine({k: [''r'', cur[1], cur[2],
+      == ''0'') else b -%} {#- rev 47.1 (R-122 a, D-PRN-272): bit 1024 = an X of this transition was already on at the last JOINED G (set again at every joined G, never at the opening G: an X on at the only G is the walker approaching, 1.5 c); a joined G also resets the settle, so the started-again-after-the-settle bits 8 and 16 of the superseded settle are cleared (rev 47.1, R-121, JUDGMENT_v3) -#} {%- set xg = namespace(v=false) -%} {%- for e in slot_x[n - 1] -%}{%- set st = states[e] -%}{%- if st is not none and st.state == ''on'' and st.last_changed.timestamp() <= T + 0.5 -%}{%- set xg.v = true -%}{%- endif -%}{%- endfor -%} {%- set b = b - (1024 if bit(b, 1024) == ''1'' else 0) + (1024 if xg.v else 0) - (8 if bit(b, 8) == ''1'' else 0) - (16 if bit(b, 16) == ''1'' else 0) -%} {%- set ns.sx = ns.sx | combine({k: [''r'', cur[1], cur[2],
       ((T - (cur[2] | float)) | round(1)), -1, -1, b, '''', 0]}) -%} {%- else -%}
       {%- set px = namespace(p=false, x=false, xl=999.0, h=false) -%} {%- for e in
       m_sensors -%} {%- set st = states[e] -%} {%- if st is not none -%} {%- set lc
@@ -1773,7 +1790,7 @@ actions:
       ''2'', ''3'', ''4''] and s[0] == ''w'' %}{% set e = (s[2] | float) + (s[8] |
       float) %}{% if z.t == 0 or e < z.t %}{% set z.t = e %}{% endif %}{% endfor %}{{
       z.t }}'
-    n1_redark: '{{ n1_kind != ''other'' and stepped_into_child | length > 0 and is_state(stepped_into_child,
+    n1_redark: '{{ n1_kind not in [''other'', ''g_on''] and stepped_into_child | length > 0 and is_state(stepped_into_child,
       ''on'') and ((n1.reads | selectattr(''ct'') | selectattr(''v'', ''in'', [''S'',
       ''I'', ''Y'']) | list | count) + (n1.fin | selectattr(''ct'') | selectattr(''v0'',
       ''eq'', ''U'') | selectattr(''v'', ''eq'', ''I'') | list | count)) > 0 }}'
@@ -1811,7 +1828,7 @@ actions:
             the walker reached the G: P fired {{ repeat.item.fp }}, X fired {{ repeat.item.fb
             }}{{ '' (the X was held on, longer than its own expiry + margin, before
             the G)'' if repeat.item.xh else '''' }}, X after the last G {{ repeat.item.bk
-            }}; closing state: P still reporting {{ repeat.item.pp }}, X still reporting
+            }}, X on at the last joined G {{ (repeat.item.b | int(0) // 1024) % 2 == 1 }}; closing state: P still reporting {{ repeat.item.pp }}, X still reporting
             {{ repeat.item.pb }}; Human only G {{ (repeat.item.b | int(0) // 32) %
             2 == 1 }}, outer press {{ ''OFF'' if (repeat.item.b | int(0) // 64) %
             2 == 1 else (''ON'' if (repeat.item.b | int(0) // 128) % 2 == 1 else ''none'')
@@ -1828,7 +1845,7 @@ actions:
             }}): {{ n1_vword.get(repeat.item.v, repeat.item.v) }}{{ '' (read UNCLEAR;
             '' ~ (''a P witness in W'' if repeat.item.w else ''nobody seen in W'')
             ~ '')'' if repeat.item.v0 == ''U'' and not repeat.item.cut else '''' }}{{
-            ''; W cut by the next G at the same transition'' if repeat.item.cut else
+            ''; W cut by the next G at the same transition (no action at the cut except switching a flag off, rev 47.1 option A; the newer story decides the rest, D-PRN-219)'' if repeat.item.cut else
             '''' }}{{ ''; Part 2.5 A: the suite is unregistered and this child transition
             G is not tagged Human only, so the story does nothing'' if repeat.item.skip
             else '''' }}; for P at quiet: {{ {''i'': ''someone in P'', ''x'': ''an
@@ -1890,7 +1907,7 @@ actions:
     otherwise P decides at quiet. EXITED P or BOTH at an exit transition: a held manual
     setting is dropped (3.5). Everything else waits for W and quiet.'
   repeat:
-    for_each: '{{ n1.reads if n1_kind != ''other'' else [] }}'
+    for_each: '{{ n1.reads if n1_kind not in [''other'', ''g_on''] else ((n1.reads | selectattr(''ct'') | selectattr(''v'', ''eq'', ''O'') | list) if n1_kind == ''g_on'' else []) }}'
     sequence:
     - variables:
         r6: '{{ repeat.item }}'
@@ -1917,7 +1934,7 @@ actions:
           int(0) == 0 }}'
     - variables:
         r6_lvl: '{{ {3: ''High'', 2: ''Medium''}.get([r6_own | int(1), (r6_pl | int(0))
-          if r6.ct else 0] | max, ''Low'') }}'
+          if r6.ct else 0, (2 if r6_he else 0)] | max, ''Low'') }}'
     - choose:
       - alias: 'Part 2.5 A: the suite is unregistered (no story in P has put anyone
           in P and Human entry is off: 2.2 says Human entry drives 2.4) and this child
@@ -1963,7 +1980,7 @@ actions:
             name: '{{ log_name }}'
             message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.4): {{ n1_vword.get(r6.v,
               r6.v) }}: In the child on{{ ''; the suite registered at '' ~ r6_lvl
-              if not r6_reg else '''' }}; P EMPTY is decided at quiet'
+              if not r6_reg else '''' }}; P EMPTY is decided at quiet{{ ''; Human entry is on: a registration is at least Medium, a child transition never lowers the level (rev 47.1, D-PRN-299)'' if r6_he else '''' }}'
             entity_id: '{{ occupancy_helper }}'
       - alias: 'Child transition, OUT OF THE CHILD: the flag off (its watch ends)
           and P EMPTY off with it (rev 45, D-PRN-286: the pause rests on the flag)'
@@ -1994,7 +2011,7 @@ actions:
             message: 'STORY READ T{{ r6.k }} (rev 45, Part 2.4): OUT OF THE CHILD:
               In the child off; {{ ''P EMPTY off (the pause ends with the flag it
               rested on, D-PRN-286); '' if oc_mark else '''' }}the walker is someone
-              in P (decided at quiet)'
+              in P (decided at quiet){{ ''; a read forced by the cut: only the flags go off (rev 47.1 option A, D-PRN-219, D-PRN-286)'' if n1_kind == ''g_on'' else '''' }}'
             entity_id: '{{ occupancy_helper }}'
       - alias: 'Exit transition, ENDED IN P with no other story in P open: P registered
           at once (2.3, D-PRN-269)'
@@ -2016,7 +2033,7 @@ actions:
             message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.3): ENDED IN P with no
               other story open: P registered at once ({{ r6_lvl }}{{ '', an outer
               press joined'' if r6_press else '''' }}{{ '', Human only G'' if r6_hu
-              else '''' }})'
+              else '''' }}{{ '', Human entry on: at least Medium (rev 47.1, D-PRN-299)'' if r6_he else '''' }})'
             entity_id: '{{ occupancy_helper }}'
       - alias: 'Exit transition, EXITED P or BOTH: a held manual setting is dropped
           (3.5)'
@@ -2064,14 +2081,14 @@ actions:
         data:
           select_entity: !input confidence_select
           level: '{{ ''High'' if ((n1_sx.get(''q'', '''') | string) ~ ''--'')[:2]
-            == ''iH'' else (''Medium'' if (repeat.item.hu or ((n1_sx.get(''q'', '''')
+            == ''iH'' else (''Medium'' if (repeat.item.hu or he_on or ((n1_sx.get(''q'', '''')
             | string) ~ ''--'')[:2] == ''iM'') else ''Low'') }}'
           direct: false
     - action: logbook.log
       data:
         name: '{{ log_name }}'
         message: 'STORY FINAL T{{ repeat.item.k }} (rev 44, Part 3.2): UNCLEAR with
-          nobody seen in P in W: INTO THE CHILD, In the child on'
+          nobody seen in P in W: INTO THE CHILD, In the child on{{ ''; Human entry is on: a registration is at least Medium (rev 47.1, D-PRN-299)'' if he_on else '''' }}'
         entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) THE TRANSITION READER, part 8: Human entry on the instant a
     Human only G turns on, either direction (2.2)'
@@ -2638,7 +2655,7 @@ actions:
         a6_nk: '{{ ''N'' in a6_took and a6_ans == ''witness'' }}'
     - alias: 'E6 the answer keeps P (p, t, n): occupancy on if it was not (the take-back
         answered = registered, D-PRN-267) at the answer''s level (an action High or
-        Medium, a sensor Low); a registered area is raised by an action'
+        Medium, a sensor Low; rev 47.1, D-PRN-299: a sensor at least Medium while Human entry is on, except the dark night call); a registered area is raised by an action'
       if:
       - condition: template
         value_template: '{{ a6_took | select(''in'', [''P'', ''T'', ''N'']) | list
@@ -2654,7 +2671,7 @@ actions:
       - action: !input rank_guard_script
         data:
           select_entity: !input confidence_select
-          level: '{{ {''human'': ''High'', ''medium'': ''Medium''}.get(a6_ans, ''Low'')
+          level: '{{ {''human'': ''High'', ''medium'': ''Medium''}.get(a6_ans, ''Low'' if a6_nk else (''Medium'' if he_on else ''Low''))
             }}'
           direct: '{{ a6_nk and level_rank == 3 }}'
     - alias: E6 write the answered instances (the call ends when all are answered)
@@ -2692,7 +2709,7 @@ actions:
           of the call {{ a6_cc }}; {{ ''every instance answered: the call ends, each
           answered watch restarts'' if a6_done else ''the call runs on for '' ~ (a6_new
           | select(''in'', [''p'', ''n'', ''c'', ''t'']) | join) }}; level {{ states(confidence_select)
-          }}{{ ''; the night call was answered by a sensor: kept at Low under Sleepytime, no watch while Sleepytime stays on (nk)'' if a6_nk else '''' }}{{ "; motion answered once at Low (ma): the next call at Low takes only a person''s action or a Human only sensor (D-PRN-295)" if a6_mset else "" }}{{ "; " ~ a6_who ~ " did not answer: motion has already answered once at Low in this stay (ma)" if (a6_mlock and a6_took | length == 0) else "" }}'
+          }}{{ ''; Human entry is on: a sensor answer is at least Medium (rev 47.1, D-PRN-299)'' if (he_on and a6_ans == ''witness'' and not a6_nk and a6_took | select(''in'', [''P'', ''T'']) | list | count > 0) else '''' }}{{ ''; the night call was answered by a sensor: kept at Low under Sleepytime, no watch while Sleepytime stays on (nk)'' if a6_nk else '''' }}{{ "; motion answered once at Low (ma): the next call at Low takes only a person''s action or a Human only sensor (D-PRN-295)" if a6_mset else "" }}{{ "; " ~ a6_who ~ " did not answer: motion has already answered once at Low in this stay (ma)" if (a6_mlock and a6_took | length == 0) else "" }}'
         entity_id: '{{ occupancy_helper }}'
   - alias: 'E6 ignored: answered event with no courtesy call running'
     conditions:
@@ -2890,7 +2907,7 @@ actions:
           target:
             entity_id: '{{ human_entry }}'
       - alias: 'rev 44: the quiet record, the manual dark, the night watch and the
-          call requests end at checkout (open story slots stay: a story in progress
+          call requests end at checkout (rev 47.1, D-PRN-298: and the re-check mark r) (open story slots stay: a story in progress
           is still read)'
         action: input_text.set_value
         target:
@@ -2898,7 +2915,7 @@ actions:
         data:
           value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p
             if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys)
-            | rejectattr(''0'', ''in'', ([''q'', ''md'', ''nw'', ''nk'', ''cc'', ''cs'', ''pp'', ''ma''] + ([''ls''] if ((p if p is mapping else {}).get(''ls'', '''') | string) == ''w'' else [])))
+            | rejectattr(''0'', ''in'', ([''q'', ''md'', ''nw'', ''nk'', ''cc'', ''cs'', ''pp'', ''ma'', ''r''] + ([''ls''] if ((p if p is mapping else {}).get(''ls'', '''') | string) == ''w'' else [])))
             | list) | to_json }}'
       - action: logbook.log
         data:
@@ -3082,24 +3099,24 @@ actions:
           o8_bit: '{{ 64 if outer_off else 128 }}'
       - choose:
         - alias: E8 OUTER JOINS THE STORY at that transition (the read at its end
-            decides)
+            decides) (rev 47.1, D-PRN-274 - the story key is handled as text)
           conditions:
           - condition: template
-            value_template: '{{ o8_k | length > 0 }}'
+            value_template: '{{ o8_k | string | length > 0 }}'
           sequence:
           - variables:
-              o8_s: '{{ o8_sx[o8_k] }}'
+              o8_s: '{{ o8_sx[o8_k | string] }}'
           - action: input_text.set_value
             target:
               entity_id: !input transition_story
             data:
               value: '{% set b = o8_s[6] | int(0) %}{% set b = b - (b // 64 % 4) *
-                64 + o8_bit %}{{ o8_sx | combine({o8_k: o8_s[:6] + [b] + o8_s[7:]})
+                64 + o8_bit %}{{ o8_sx | combine({(o8_k | string): o8_s[:6] + [b] + o8_s[7:]})
                 | to_json }}'
           - action: logbook.log
             data:
               name: '{{ log_name }}'
-              message: 'E8 OUTER SWITCH (rev 44, Part 5.3): {{ outer_name }} pressed
+              message: 'E8 OUTER SWITCH (rev 47.1, D-PRN-274, Part 5.3): {{ outer_name }} pressed
                 {{ "OFF" if outer_off else "ON" }}; joined the story at T{{ o8_k }}
                 ({{ ''window open'' if o8_s[0] == ''r'' else ''read '' ~ n1_vword.get(o8_s[7],
                 o8_s[7]) ~ '', W open'' }}): ENDED IN P makes it High at quiet{{ '';
@@ -3320,21 +3337,56 @@ actions:
     sequence:
     - variables:
         w9_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if
-          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list)
-          }}'
+          p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''eq'', ''r'') | list)
+          | combine({''r'': 2} if (((p if p is mapping else {}).get(''r'', 0) | int(0)) // 2) % 2 == 1 else {}) }}'
+        w9_rc: '{% set p = states(transition_story) | from_json({}) %}{{ ((p if p is mapping else {}).get(''r'', 0) | int(0)) % 2 == 1 }}'
+        w9_rc_dur: '{% set z = namespace(m=0) %}{% for k, v in w9_sx.items() if k in [''1'', ''2'', ''3'', ''4''] %}{% set e = ((v[2] | float) + (v[8] | float) - now_ts) if v[0] == ''w'' else (((v[2] | float) + (v[5] | float) + (w_s | float(60)) - now_ts) if (v[5] | float) >= 0 else ((wait_see_s | float(10)) + (w_s | float(60)))) %}{% if e > z.m %}{% set z.m = e %}{% endif %}{% endfor %}{% set m = [(z.m | int) + 2, 5] | max %}{{ ''%02d:%02d:%02d'' | format(m // 3600, (m % 3600) // 60, m % 60) }}'
     - variables:
         w9_nw: '{{ w9_sx.get(''nw'', 0) | int(0) == 1 }}'
         w9_held: '{{ (m_sensors + w_only_m + child_x_all) | select(''is_state'', ''on'') | list }}'
         w9_nk: '{{ w9_nw and w9_held | count > 0 }}'
         w9_wk: '{{ (w9_sx.get(''ls'', '''') | string) == ''w'' }}'
+        w9_ask: '{{ registered and not stepped and (level_rank in [1, 2] or w9_nw
+          or w9_wk) }}'
+        w9_open: '{{ (w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) > 0 }}'
     - choose:
+      - alias: 'P''S WATCH WAITS FOR THE QUIET READ (rev 47.1, D-PRN-298): the run-out
+          came while a story in P is still open (its W not finished); no call is asked
+          here, the quiet read of that story decides as built (someone in P ends the
+          night watch; an exit with Sleepytime on starts a fresh night watch; an exit
+          without it takes the courtesy call path)'
+        conditions:
+        - condition: template
+          value_template: '{{ w9_ask and w9_open and not w9_rc }}'
+        sequence:
+        - alias: 'rev 47.1 (D-PRN-298): the wait is bounded: P''s timer is started for a re-check that ends 2 s after the latest open story''s own end (its hold plus W; a G that never closes: the wait and see window plus W), marked in r (bit 1); at the re-check the call is asked as usual (a story still open then, a stuck G, does not hold it any longer)'
+          action: input_text.set_value
+          target:
+            entity_id: !input transition_story
+          data:
+            value: '{{ w9_sx | combine({''r'': (w9_sx.get(''r'', 0) | int(0)) + 1}) | to_json }}'
+        - action: timer.start
+          target:
+            entity_id: !input quiet_timer
+          data:
+            duration: '{{ w9_rc_dur }}'
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'P''S WATCH WAITS FOR THE QUIET READ (rev 47.1, D-PRN-298): {{ ''the night watch ('' ~ watch_night_min ~ '' min)'' if w9_nw else (''the watch after the wake ('' ~ watch_after_wake_min ~ '' min)'' if w9_wk else states(confidence_select) ~ '' watch'') }} is due while a story in P is still open (transition{{ ''s'' if (w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) > 1 else '''' }} T{{ w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | sort | join('', T'') }}); no courtesy call is asked now; the quiet read of the story decides'
+            entity_id: '{{ occupancy_helper }}'
       - alias: 'P''s watch ran out: registered, P EMPTY off, below High (or the night
           watch)'
         conditions:
         - condition: template
-          value_template: '{{ registered and not stepped and (level_rank in [1, 2]
-            or w9_nw or w9_wk) }}'
+          value_template: '{{ w9_ask }}'
         sequence:
+        - alias: 'rev 47.1 (D-PRN-298): the re-check of a waiting run-out asks as usual; its mark (bit 1 of r) is spent by the writes below'
+          action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: '{{ "P''S WATCH RE-CHECK (rev 47.1, D-PRN-298): the wait for the quiet read is over" ~ (" (a story is still open: asked anyway)" if w9_open else "") if w9_rc else "P''s watch is due: asked as usual (rev 47.1)" }}'
+            entity_id: '{{ occupancy_helper }}'
         - if:
           - condition: template
             value_template: '{{ w9_nk }}'
@@ -3371,6 +3423,15 @@ actions:
                 at the end of the run'
               entity_id: '{{ occupancy_helper }}'
       default:
+      - if:
+        - condition: template
+          value_template: '{{ w9_rc }}'
+        then:
+        - action: input_text.set_value
+          target:
+            entity_id: !input transition_story
+          data:
+            value: '{{ w9_sx | to_json }}'
       - action: logbook.log
         data:
           name: '{{ log_name }}'
@@ -3412,8 +3473,10 @@ actions:
           in [''1'', ''2'', ''3'', ''4''] and s[0] == ''w'' %}{% set e = (s[2] | float)
           + (s[8] | float) %}{% if z.t == 0 or e < z.t %}{% set z.t = e %}{% endif
           %}{% endfor %}{{ z.t }}'
-        e10_call: '{{ (e10_fix.get(''cc'', '''') | string | lower) if not courtesy_active
-          else '''' }}'
+        e10_rc: '{{ (e10_fix.get(''r'', 0) | int(0)) % 2 == 1 and not is_state(quiet_timer, ''active'') and registered and not stepped and (level_rank in [1, 2] or e10_fix.get(''nw'', 0) | int(0) == 1 or (e10_fix.get(''ls'', '''') | string) == ''w'') }}'
+        e10_rd: '{{ ((e10_fix.get(''r'', 0) | int(0)) // 2) % 2 == 1 and child_limit_timer | length > 0 and not is_state(child_limit_timer, ''active'') and in_child and not sleepy }}'
+    - variables:
+        e10_call: '{% set c = (e10_fix.get(''cc'', '''') | string | lower) if not courtesy_active else '''' %}{% set r = (''n'' if e10_fix.get(''nw'', 0) | int(0) == 1 else ''p'') if e10_rc else '''' %}{{ c ~ (r if r not in c else '''') ~ (''c'' if (e10_rd and ''c'' not in c) else '''') }}'
         e10_held: '{{ (m_sensors + w_only_m + child_x_all) | select(''is_state'', ''on'') | list }}'
         e10_nk: '{{ ''n'' in e10_call and e10_held | count > 0 }}'
         e10_call2: '{{ e10_call | replace(''n'', '''') if e10_nk else e10_call }}'
@@ -3422,9 +3485,19 @@ actions:
         entity_id: !input transition_story
       data:
         value: '{{ (dict(e10_fix.items() | rejectattr(''0'', ''in'', (([''cc''] if
-          e10_call | length > 0 else []) + ([''nw''] if e10_nk else []))) | list) | combine({''cs'': (e10_fix.get(''cs'',
+          e10_call | length > 0 else []) + ([''nw''] if e10_nk else []) + [''r''] + ([''ls''] if (e10_rc and (e10_fix.get(''ls'', '''') | string) == ''w'') else []))) | list) | combine({''cs'': (e10_fix.get(''cs'',
           '''') | string) ~ e10_call2} if e10_call2 | length > 0 else {}) | combine({''nk'': 1} if e10_nk else {})) | to_json
           }}'
+    - alias: 'rev 47.1 (D-PRN-298): a re-check that was waiting when Home Assistant stopped is asked as usual now (not a full watch later)'
+      if:
+      - condition: template
+        value_template: '{{ e10_rc or e10_rd }}'
+      then:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'E10 (rev 47.1, D-PRN-298): a re-check was waiting at the restart ({{ "P''s watch" if e10_rc else "" }}{{ " and " if (e10_rc and e10_rd) else "" }}{{ "the child''s watch" if e10_rd else "" }}): asked now as at the run-out'
+          entity_id: '{{ occupancy_helper }}'
     - alias: 'rev 47 v4 (review N-4): a held presence sensor answers the dark night call at once: Low DIRECT (as W9''s nk branch)'
       if:
       - condition: template
@@ -3487,7 +3560,34 @@ actions:
       id:
       - child_done
     sequence:
+    - variables:
+        cw_open: '{% set p = states(transition_story) | from_json({}) %}{{ ((p if p is mapping else {}).keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) > 0 }}'
+        cw_rd: '{% set p = states(transition_story) | from_json({}) %}{{ (((p if p is mapping else {}).get(''r'', 0) | int(0)) // 2) % 2 == 1 }}'
+        cw_dur: '{% set p = states(transition_story) | from_json({}) %}{% set z = namespace(m=0) %}{% for k, v in (p if p is mapping else {}).items() if k in [''1'', ''2'', ''3'', ''4''] %}{% set e = ((v[2] | float) + (v[8] | float) - now_ts) if v[0] == ''w'' else (((v[2] | float) + (v[5] | float) + (w_s | float(60)) - now_ts) if (v[5] | float) >= 0 else ((wait_see_s | float(10)) + (w_s | float(60)))) %}{% if e > z.m %}{% set z.m = e %}{% endif %}{% endfor %}{% set m = [(z.m | int) + 2, 5] | max %}{{ ''%02d:%02d:%02d'' | format(m // 3600, (m % 3600) // 60, m % 60) }}'
     - choose:
+      - alias: 'THE CHILD''S WATCH WAITS FOR THE QUIET READ (rev 47.1, D-PRN-298): the
+          run-out came while a story in P is still open (its W not finished); no call
+          is asked here, the quiet read of that story decides as built'
+        conditions:
+        - condition: template
+          value_template: '{{ in_child and not sleepy and cw_open and not cw_rd }}'
+        sequence:
+        - alias: 'rev 47.1 (D-PRN-298): the wait is bounded: the child''s timer is started for a re-check of one story''s hold plus W, marked in r (bit 2); at the re-check the call c is asked as usual'
+          action: input_text.set_value
+          target:
+            entity_id: !input transition_story
+          data:
+            value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) | combine({''r'': ((p if p is mapping else {}).get(''r'', 0) | int(0)) + 2}) | to_json }}'
+        - action: timer.start
+          target:
+            entity_id: !input child_limit_timer
+          data:
+            duration: '{{ cw_dur }}'
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'THE CHILD''S WATCH WAITS FOR THE QUIET READ (rev 47.1, D-PRN-298): the child''s watch is due while a story in P is still open; no courtesy call is asked now; the quiet read of the story decides'
+            entity_id: '{{ occupancy_helper }}'
       - alias: In the child on and Sleepytime off
         conditions:
         - condition: template
@@ -3499,13 +3599,12 @@ actions:
           data:
             value: '{% set p = states(transition_story) | from_json({}) %}{% set d
               = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'',
-              n1_keys) | list) %}{{ d | combine({''cs'': (d.get(''cs'', '''') | string)
+              n1_keys) | rejectattr(''0'', ''eq'', ''r'') | list) %}{% set d = d | combine({''r'': 1}) if ((p if p is mapping else {}).get(''r'', 0) | int(0)) % 2 == 1 else d %}{{ d | combine({''cs'': (d.get(''cs'', '''') | string)
               ~ ''c''}) | to_json }}'
         - action: logbook.log
           data:
             name: '{{ log_name }}'
-            message: 'THE CHILD''S WATCH RAN OUT (rev 44, Part 4.3): no story and
-              no report from the child for the limit; the courtesy call follows at
+            message: 'THE CHILD''S WATCH RAN OUT (rev 44, Part 4.3): {{ ("the re-check after the wait for the quiet read (rev 47.1, D-PRN-298): " ~ ("a story in P is still open, the call is asked anyway" if cw_open else "the story has finished")) if cw_rd else "no story and no report from the child for the limit" }}; the courtesy call follows at
               the end of the run'
             entity_id: '{{ occupancy_helper }}'
       default:
@@ -3622,7 +3721,7 @@ actions:
       ''on'') and h.v }}'
 - variables:
     qd_o: '{{ qd_q[0] if qd_quiet else ''-'' }}'
-    qd_lvl: '{{ {''H'': ''High'', ''M'': ''Medium''}.get(qd_q[1], ''Low'') }}'
+    qd_lvl: '{{ {''H'': ''High'', ''M'': ''Medium''}.get(qd_q[1], ''Medium'' if qd_he else ''Low'') }}'
     qd_qn: '{{ qd_q[2] == ''1'' }}'
     qd_qh: '{{ qd_q[3] == ''1'' }}'
 - variables:
@@ -3642,6 +3741,7 @@ actions:
     qd_pk: '{{ qd_quiet and qd_reg and qd_mark and qd_o != ''i'' }}'
 - variables:
     qd_night: '{{ qd_d and qd_sleepy }}'
+    qd_dec: '{{ qd_quiet and (qd_o == ''i'' or qd_d or qd_c or qd_heoff or qd_e or qd_pk) }}'
     qd_call: '{{ (''p'' if (qd_d and not qd_sleepy) else '''') ~ (''t'' if (qd_e and
       qd_he and qd_lf) else '''') }}'
 - alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 2: (a) someone in P and P unregistered:
@@ -3668,7 +3768,7 @@ actions:
       name: '{{ log_name }}'
       message: 'QUIET (rev 44, Part 3.3 a): someone in P: {{ ''registered at '' ~
         qd_lvl if qd_a else ''kept, raised to '' ~ qd_lvl ~ '' if lower'' }}; level
-        now {{ states(confidence_select) }}'
+        now {{ states(confidence_select) }}{{ ''; Human entry is on: a registration or keep is at least Medium (rev 47.1, D-PRN-299)'' if qd_he else '''' }}'
       entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 3: (b) someone in P and P EMPTY on:
     P EMPTY off (the pause ends). A newcomer confirmed in P from beyond drops the
@@ -3792,14 +3892,15 @@ actions:
       value: '{% set p = states(transition_story) | from_json({}) %}{% set d = dict((p
         if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'',
         ''in'', [''q''] + ([''nw''] if qd_nwend else []) + ([''md''] if qd_relight
-        else [])) | list) %}{{ d | combine({''nw'': 1} if qd_night else {}) | combine({''cs'':
+        else []) + ([''r''] if (qd_dec or qd_call | length > 0) else [])) | list) %}{% set d = d | combine({''r'': 2}) if ((qd_dec or qd_call | length > 0) and ((p if p is mapping else {}).get(''r'', 0) | int(0)) == 3) else d %}{{ d | combine({''nw'': 1} if qd_night else {}) | combine({''cs'':
         (d.get(''cs'', '''') | string) ~ qd_call} if qd_call | length > 0 else {})
         | to_json }}'
   - if:
     - condition: template
-      value_template: '{{ qd_nwend }}'
+      value_template: '{{ qd_nwend or ((qd_sx.get(''r'', 0) | int(0)) % 2 == 1 and (qd_dec or qd_call | length > 0)) }}'
     then:
-    - action: timer.cancel
+    - alias: 'rev 47.1 (D-PRN-298): a quiet read that decided ends the re-check of a waiting watch (THE WATCH starts the watch the decision wants)'
+      action: timer.cancel
       target:
         entity_id: !input quiet_timer
   - action: logbook.log
@@ -4205,3 +4306,23 @@ actions:
     - action: timer.cancel
       target:
         entity_id: !input child_limit_timer
+- alias: 'rev 47.1 (D-PRN-298): the re-check marks (r: bit 1 P, bit 2 the child) are spent when they no longer stand for a waiting run-out: bit 1 when P''s watch or the night watch is started, refreshed or stopped in this run; bit 2 when the child''s watch is started, refreshed or stopped, or In the child is off'
+  variables:
+    rk_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+    rk_rc: '{{ (rk_sx.get(''r'', 0) | int(0)) % 2 == 1 and ((wt_want_p and (wt_q == ''idle'' or wt_refresh_p)) or (wt_want_n and wt_q == ''idle'') or (not wt_want_p and not wt_want_n and ''p'' not in wt_cc and ''n'' not in wt_cc and wt_q in [''active'', ''paused''])) }}'
+    rk_rd: '{{ ((rk_sx.get(''r'', 0) | int(0)) // 2) % 2 == 1 and (not wt_flag or (wt_want_c and ((wt_c == ''idle'' and not (has_sleepytime and is_state(sleepytime, ''on''))) or wt_refresh_c))) }}'
+- alias: 'rev 47.1 (D-PRN-298): spend the re-check marks'
+  if:
+  - condition: template
+    value_template: '{{ rk_rc or rk_rd }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set r = (rk_sx.get(''r'', 0) | int(0)) - (1 if rk_rc else 0) - (2 if rk_rd else 0) %}{% set d = dict(rk_sx.items() | rejectattr(''0'', ''eq'', ''r'') | list) %}{{ (d | combine({''r'': r}) if r > 0 else d) | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'D-PRN-298 (rev 47.1): the re-check mark{{ '' of P'' if rk_rc else '''' }}{{ '' of the child'' if rk_rd else '''' }} (r) is spent (a watch was started, refreshed or stopped{{ '', or In the child is off'' if rk_rd and not wt_flag else '''' }})'
+      entity_id: '{{ occupancy_helper }}'
