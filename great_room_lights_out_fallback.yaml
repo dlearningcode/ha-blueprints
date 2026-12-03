@@ -1,0 +1,1312 @@
+blueprint:
+  name: Great Room Lights-Out Fallback
+  description: >-
+    Great Room Lights-Out Fallback, revision 4 (design records D-GRT-130,
+    D-PRN-202, D-GRT-155). Turns the area's lights off when nobody is there, as a
+    fallback: Sleepytime, Rule B (area quiet and a second witness in bed), Rule C
+    (nobody held and the area quiet), a night field-clear backstop and a day rule
+    with a grace restore. A field clear (the FP2 field and the zones still reporting
+    someone dropping together, no exit-edge sensor seeing anyone) is held in one
+    input_boolean helper that you create, and never counts as quiet. Every number
+    is an input with a default; one logbook line per decision, naming the rule.
+  domain: automation
+  author: Dion (built by Claude)
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    window:
+      name: Window (Rules B and C)
+      icon: mdi:weather-night
+      input:
+        start_time:
+          name: Window start
+          default: '22:00:00'
+          selector:
+            time: {}
+        end_time:
+          name: Window end
+          default: 05:00:00
+          selector:
+            time: {}
+        enable_switch:
+          name: Enable switch
+          description: The dashboard switch that turns this fallback on or off (input_boolean).
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        rearm_person:
+          name: Re-arm person
+          description: When this person next arrives home, the enable switch turns
+            back on.
+          selector:
+            entity:
+              domain:
+              - person
+              multiple: true
+              reorder: false
+        backstop_minute:
+          name: Backstop minute (first)
+          description: A minute past each hour when the rules are checked again regardless
+            of events.
+          default: 7
+          selector:
+            number:
+              min: 0.0
+              max: 59.0
+              step: 1.0
+              mode: box
+        backstop_minute_2:
+          name: Backstop minute (second)
+          description: A second minute past each hour for the same check (set it equal
+            to the first for once an hour).
+          default: 37
+          selector:
+            number:
+              min: 0.0
+              max: 59.0
+              step: 1.0
+              mode: box
+    what_is_on:
+      name: What it turns off
+      icon: mdi:lamps
+      input:
+        watched_lights:
+          name: Lights that count as "on"
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: true
+              reorder: false
+        tv_entities:
+          name: TV that counts as "on" (optional)
+          default: []
+          selector:
+            entity:
+              domain:
+              - media_player
+              multiple: true
+              reorder: false
+        tv_on_states:
+          name: TV states that count as "on"
+          default:
+          - 'on'
+          - playing
+          - paused
+          - idle
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+              - 'on'
+              - playing
+              - paused
+              - idle
+              - standby
+              - buffering
+              sort: false
+        off_actions:
+          name: Lights off actions
+          description: What runs to turn the lights off (e.g. the area's lamps control
+            script with its fade).
+          selector:
+            action: {}
+        tv_off_actions:
+          name: TV off actions (Sleepytime and Rule B)
+          default: []
+          selector:
+            action: {}
+    sleepytime:
+      name: Sleepytime
+      icon: mdi:sleep
+      input:
+        sleepytime_helper:
+          name: Sleepytime helper
+          description: The input_boolean that is on while the area is in Sleepytime.
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        sleepytime_start:
+          name: Sleepytime earliest time
+          default: '22:37:00'
+          selector:
+            time: {}
+        sleepytime_end:
+          name: Sleepytime latest time
+          description: Sleepytime cannot start after this time, and it ends at this
+            time if it is still on (activity after it does not matter).
+          default: 04:37:00
+          selector:
+            time: {}
+        couch_hold:
+          name: Couch hold
+          description: The input_boolean that is on while the couch is held (must
+            have been on for the Sleepytime time).
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        seating_hold:
+          name: Seating hold
+          description: The input_boolean that is on while the seating is held (must
+            have been off for the Sleepytime time).
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        sleepytime_sensors:
+          name: Sleepytime sensors
+          description: Sensors that must all be off for the Sleepytime time before
+            Sleepytime can start (the zone where the person settles).
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        sleepytime_min:
+          name: Sleepytime time
+          description: How long the couch hold must have been on, the seating hold
+            off, the Sleepytime sensors off, and no watched lamp turned on, before
+            Sleepytime starts.
+          default: 30
+          selector:
+            number:
+              min: 1.0
+              max: 240.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        return_gap_min:
+          name: Return gap
+          description: Once Sleepytime is on, the couch hold may be off this many
+            minutes before Sleepytime ends; the couch hold turning on again within
+            the gap carries Sleepytime on.
+          default: 10
+          selector:
+            number:
+              min: 1.0
+              max: 240.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        sleepytime_act_light:
+          name: Sleepytime from this light (optional)
+          description: A light that, switched off by a person (no automation or script
+            cause) inside the Sleepytime window while the couch hold is on or the
+            return gap is running, starts Sleepytime at once. Leave empty to turn
+            this off.
+          default: []
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: true
+              reorder: false
+        sleepytime_on_actions:
+          name: Sleepytime on actions
+          description: Runs once when Sleepytime turns on, after the lamps and TV
+            are off (e.g. unmute the voice satellites).
+          default: []
+          selector:
+            action: {}
+    rule_b:
+      name: Rule B - whole area quiet, person in bed
+      icon: mdi:bed
+      input:
+        area_sensors:
+          name: Whole-area sensors (couch included)
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        area_quiet_min:
+          name: Whole-area quiet time
+          default: 30
+          selector:
+            number:
+              min: 1.0
+              max: 240.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        bed_witness:
+          name: Second witness (in bed)
+          description: A sensor that is on while the person is in bed elsewhere.
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+    rule_c:
+      name: Rule C - nobody held, area quiet
+      icon: mdi:sofa-outline
+      input:
+        rule_c_sensors:
+          name: Rule C sensors
+          description: Sensors that must all be quiet - the whole-field sensor of
+            the FP2 plus the sensors outside that field (the couch hold and seating
+            hold stand in for the couch and seating zones).
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        rule_c_quiet_min:
+          name: Rule C quiet time
+          default: 30
+          selector:
+            number:
+              min: 1.0
+              max: 240.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    field_clear:
+      name: Field clear (FP2) - Rule C, Rule B and the night backstop
+      icon: mdi:radar
+      description: A field clear (D-GRT-130, D-PRN-202) is the field sensor going
+        off, with at least one FP2 zone that was still reporting someone going off
+        with it, and no exit-edge sensor seeing anyone from the look-back before the
+        drop through the after time. It is held in one input_boolean helper you create,
+        until the field reports again. It never counts as quiet. Leave the helper
+        empty to turn all of this off (then Rules B and C behave as in revision 3).
+      collapsed: true
+      input:
+        field_clear_helper:
+          name: Field-clear helper
+          description: An input_boolean you create (e.g. Field Clear).
+            It is on while a field clear lasts. Empty turns every field-clear feature
+            off.
+          default: ''
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        field_sensors:
+          name: FP2 field sensor(s)
+          description: The sensor(s) that cover the whole FP2 field (e.g. the whole-field
+            zone). Empty turns the field-clear logic off.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        field_fp2_sensors:
+          name: The FP2's zones (other sensors of the same FP2)
+          description: Every other zone sensor of the same FP2. A zone already off
+            before the field drops does not block a field clear; at least one zone
+            still reporting someone must drop with the field. A field clear never
+            counts as quiet; Rule C and Rule B wait until the field reports again.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        field_clear_ms:
+          name: Field-clear window
+          description: A zone that was still reporting must have gone off within this
+            many milliseconds of the field sensor going off.
+          default: 15
+          selector:
+            number:
+              min: 0.0
+              max: 5000.0
+              step: 1.0
+              unit_of_measurement: ms
+              mode: box
+        exit_edge_sensors:
+          name: Exit-edge sensors
+          description: The field's exits (sensors outside the field that see a person
+            leaving, not sensors inside the field). Any of them seeing anyone in the
+            window makes the drop a real departure. Empty means the zones alone decide.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        exit_edge_lookback_s:
+          name: Exit-edge look-back
+          description: An exit-edge sensor seeing anyone this long before the field
+            drops counts (the FP2 clears a few seconds after a person leaves).
+          default: 10
+          selector:
+            number:
+              min: 0.0
+              max: 60.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        exit_edge_after_s:
+          name: Exit-edge after time
+          description: An exit-edge sensor seeing anyone this long after the field
+            drops counts. The field clear is decided when this time has passed.
+          default: 60
+          selector:
+            number:
+              min: 10.0
+              max: 300.0
+              step: 5.0
+              unit_of_measurement: s
+              mode: box
+        field_backstop_min:
+          name: Night field-clear backstop time
+          description: Inside the Sleepytime window, a field clear that has lasted
+            this long (TV not on, every sensor outside the FP2 field quiet, no person
+            turned a watched light on during the clear) turns the lights off. It
+            does not turn Sleepytime on and does not turn the TV off.
+          default: 60
+          selector:
+            number:
+              min: 1.0
+              max: 480.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        field_backstop_quiet_min:
+          name: Backstop - outside sensors quiet time
+          description: For the night backstop, every sensor of the Rule B and Rule
+            C sets that is not part of the FP2 field must have been off this long.
+          default: 30
+          selector:
+            number:
+              min: 1.0
+              max: 240.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+    day_rule:
+      name: Day rule (outside the window)
+      icon: mdi:white-balance-sunny
+      description: Only outside the window above. Every sensor of the whole-area
+        set quiet for the day quiet time, no TV on and no field clear, turns the
+        day lights off with a fade; a sensor of the set reporting within the grace
+        time restores each light as it was. With no day lights it does nothing.
+      collapsed: true
+      input:
+        day_enabled:
+          name: Day rule on
+          description: Turns the day rule on or off (it also needs day lights and
+            the enable switch on).
+          default: true
+          selector:
+            boolean: {}
+        day_lights:
+          name: Day lights
+          description: The lights the day rule turns off. Leave empty for no day
+            rule. Give real lights, not a wrapper and the group that holds it.
+          default: []
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: true
+              reorder: false
+        day_quiet_min:
+          name: Day quiet time
+          description: How long every sensor of the whole-area set (Rule B's) must
+            have been off.
+          default: 60
+          selector:
+            number:
+              min: 1.0
+              max: 1440.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
+        day_fade_s:
+          name: Day fade
+          description: The transition used when the day lights go off.
+          default: 15
+          selector:
+            number:
+              min: 0.0
+              max: 300.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        grace_min:
+          name: Grace time
+          description: A sensor of the whole-area set reporting on within this time
+            after the day off restores each light exactly as it was.
+          default: 1
+          selector:
+            number:
+              min: 0.5
+              max: 30.0
+              step: 0.5
+              unit_of_measurement: min
+              mode: box
+    logging:
+      name: Logging
+      icon: mdi:text-box-outline
+      collapsed: true
+      input:
+        log_name:
+          name: Log name
+          default: Great Room Lights-Out Fallback
+          selector:
+            text:
+              multiline: false
+              multiple: false
+    decision_guard:
+      name: Decision guard
+      icon: mdi:shield-check-outline
+      collapsed: true
+      input:
+        decision_wait_s:
+          name: Decision guard wait
+          description: After an off decision the run waits up to this long for the
+            lights (and the TV, when Rule B turns it off) to read off, so a second
+            trigger of the same decision finds nothing left to do and is not logged
+            or run twice.
+          default: 30
+          selector:
+            number:
+              min: 1.0
+              max: 300.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+mode: queued
+max: 10
+max_exceeded: silent
+variables:
+  enable_switch: !input enable_switch
+  watched_lights: !input watched_lights
+  tv_entities: !input tv_entities
+  tv_on_states: !input tv_on_states
+  sleepytime_helper: !input sleepytime_helper
+  sleepytime_end: !input sleepytime_end
+  couch_hold: !input couch_hold
+  seating_hold: !input seating_hold
+  sleepytime_sensors: !input sleepytime_sensors
+  sleepytime_min: !input sleepytime_min
+  return_gap_min: !input return_gap_min
+  area_sensors: !input area_sensors
+  area_quiet_min: !input area_quiet_min
+  bed_witness: !input bed_witness
+  rule_c_sensors: !input rule_c_sensors
+  rule_c_quiet_min: !input rule_c_quiet_min
+  log_name: !input log_name
+  sleepytime_start: !input sleepytime_start
+  field_sensors: !input field_sensors
+  field_fp2_sensors: !input field_fp2_sensors
+  field_clear_ms: !input field_clear_ms
+  field_clear_helper: !input field_clear_helper
+  field_helper_set: '{{ field_clear_helper | string | trim | length > 0 }}'
+  exit_edge_sensors: !input exit_edge_sensors
+  exit_edge_lookback_s: !input exit_edge_lookback_s
+  exit_edge_after_s: !input exit_edge_after_s
+  field_backstop_min: !input field_backstop_min
+  field_backstop_quiet_min: !input field_backstop_quiet_min
+  day_enabled: !input day_enabled
+  day_lights: !input day_lights
+  day_quiet_min: !input day_quiet_min
+  day_fade_s: !input day_fade_s
+  grace_min: !input grace_min
+  decision_wait_s: !input decision_wait_s
+triggers:
+- trigger: time
+  at: !input start_time
+  id: window_start
+- trigger: time
+  at: !input sleepytime_start
+  id: sleepytime_start
+- trigger: time
+  at: !input sleepytime_end
+  id: sleepytime_end
+- trigger: state
+  entity_id: !input sleepytime_sensors
+  to: 'off'
+  for:
+    minutes: !input sleepytime_min
+  id: sleepy_sensors_quiet
+- trigger: state
+  entity_id: !input couch_hold
+  to: 'on'
+  for:
+    minutes: !input sleepytime_min
+  id: couch_held_aged
+- trigger: state
+  entity_id: !input seating_hold
+  to: 'off'
+  for:
+    minutes: !input sleepytime_min
+  id: seating_clear_aged
+- trigger: state
+  entity_id: !input watched_lights
+  to: 'on'
+  for:
+    minutes: !input sleepytime_min
+  id: lamp_settled
+- trigger: state
+  entity_id: !input watched_lights
+  from: 'off'
+  to: 'on'
+  id: lamp_on
+- trigger: state
+  entity_id: !input area_sensors
+  to: 'off'
+  for:
+    minutes: !input area_quiet_min
+  id: area_quiet
+- trigger: state
+  entity_id: !input rule_c_sensors
+  to: 'off'
+  for:
+    minutes: !input rule_c_quiet_min
+  id: rule_c_quiet
+- trigger: state
+  entity_id: !input field_sensors
+  to: 'off'
+  for:
+    minutes: !input field_backstop_min
+  id: field_backstop
+- trigger: state
+  entity_id: !input field_sensors
+  from: 'on'
+  to: 'off'
+  for:
+    seconds: !input exit_edge_after_s
+  id: field_check
+- trigger: state
+  entity_id: !input field_sensors
+  from: 'off'
+  to: 'on'
+  id: field_back
+- trigger: state
+  entity_id: !input area_sensors
+  to: 'off'
+  for:
+    minutes: !input day_quiet_min
+  id: day_quiet
+- trigger: state
+  entity_id: !input bed_witness
+  to: 'on'
+  id: bed_witness_on
+- trigger: state
+  entity_id: !input couch_hold
+  to: 'off'
+  for:
+    minutes: !input return_gap_min
+  id: couch_gap_over
+- trigger: state
+  entity_id: !input sleepytime_act_light
+  from: 'on'
+  to: 'off'
+  id: act_light_off
+- trigger: state
+  entity_id: !input seating_hold
+  to: 'off'
+  id: seating_released
+- trigger: time_pattern
+  minutes: !input backstop_minute
+  id: backstop
+- trigger: time_pattern
+  minutes: !input backstop_minute_2
+  id: backstop
+- trigger: state
+  entity_id: !input rearm_person
+  to: home
+  id: rearm
+conditions: []
+actions:
+- alias: Self-heal - the field-clear helper cannot stay on while a field sensor reads on
+  if:
+  - condition: template
+    value_template: '{{ trigger.id != ''field_back'' and field_helper_set and is_state(field_clear_helper,
+      ''on'') and (field_sensors | select(''is_state'', ''on'') | list | length) > 0
+      }}'
+  then:
+  - action: input_boolean.turn_off
+    target:
+      entity_id: '{{ field_clear_helper }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'FIELD CLEAR ENDED: the field reports again at {{ states[field_sensors
+        | select(''is_state'', ''on'') | list | first].last_changed.timestamp() |
+        timestamp_custom(''%H:%M:%S'') }} (helper on since {{ states[field_clear_helper].last_changed.timestamp()
+        | timestamp_custom(''%H:%M:%S'') }}; reset by the next run, not by the trigger)'
+      entity_id: '{{ field_clear_helper }}'
+- choose:
+  - alias: FIELD CLEAR bookkeeping - decide a field clear 60 s after a field drop,
+      end it when the field reports again (any window, any enable switch)
+    conditions:
+    - condition: trigger
+      id:
+      - field_check
+      - field_back
+    sequence:
+    - if:
+      - condition: trigger
+        id: field_check
+      - condition: template
+        value_template: '{{ field_helper_set and not is_state(field_clear_helper,
+          ''on'') and is_state(trigger.entity_id, ''off'') and (field_sensors | select(''is_state'',
+          ''off'') | list | length) == (field_sensors | list | length) }}'
+      then:
+      - variables:
+          fc_tol: '{{ (field_clear_ms | float(15)) / 1000 }}'
+          fc_t: '{{ states[trigger.entity_id].last_changed.timestamp() }}'
+          fc_zones_with: >-
+            {%- set ns = namespace(l=[]) -%}
+            {%- for e in field_fp2_sensors | list if e not in field_sensors -%}
+            {%- set s = states[e] -%}
+            {%- if s is not none and s.state == 'off' and ((s.last_changed.timestamp() - fc_t) | abs) <= fc_tol -%}
+            {%- set ns.l = ns.l + [e] -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ ns.l }}
+          fc_zones_later: >-
+            {%- set ns = namespace(l=[]) -%}
+            {%- for e in field_fp2_sensors | list if e not in field_sensors -%}
+            {%- set s = states[e] -%}
+            {%- if s is not none and s.last_changed.timestamp() > fc_t + fc_tol -%}
+            {%- set ns.l = ns.l + [e] -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ ns.l }}
+          fc_zones_not_off: >-
+            {%- set ns = namespace(l=[]) -%}
+            {%- for e in field_fp2_sensors | list if e not in field_sensors -%}
+            {%- set s = states[e] -%}
+            {%- if s is not none and s.state != 'off' -%}
+            {%- set ns.l = ns.l + [e] -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ ns.l }}
+          fc_edge_seen: >-
+            {%- set ns = namespace(l=[]) -%}
+            {%- for e in exit_edge_sensors | list -%}
+            {%- set s = states[e] -%}
+            {%- if s is not none and (s.state == 'on' or s.last_changed.timestamp() >= fc_t - (exit_edge_lookback_s | float(10))) -%}
+            {%- set ns.l = ns.l + [e] -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ ns.l }}
+          fc_spread_ms: >-
+            {%- set ns = namespace(m=0) -%}
+            {%- for e in fc_zones_with -%}
+            {%- set d = ((states[e].last_changed.timestamp() - fc_t) | abs) * 1000 -%}
+            {%- if d > ns.m -%}{%- set ns.m = d -%}{%- endif -%}
+            {%- endfor -%}
+            {{ ns.m | round(0) | int }}
+      - choose:
+        - alias: FIELD CLEAR - a zone that was reporting dropped with the field, no
+            zone since, no exit-edge sensor in the window
+          conditions:
+          - condition: template
+            value_template: '{{ fc_zones_with | length > 0 and fc_zones_later | length
+              == 0 and fc_zones_not_off | length == 0 and fc_edge_seen | length == 0
+              }}'
+          sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: '{{ field_clear_helper }}'
+          - action: logbook.log
+            data:
+              name: '{{ log_name }}'
+              message: 'FIELD CLEAR from {{ fc_t | timestamp_custom(''%H:%M:%S'') }}
+                (with {% for e in fc_zones_with %}{{ states[e].name }}{{ '', '' if
+                not loop.last else '''' }}{% endfor %}, within {{ fc_spread_ms }} ms;
+                no exit-edge sensor from -{{ exit_edge_lookback_s | int(10) }} s to
+                +{{ exit_edge_after_s | int(60) }} s): nothing is concluded until
+                the field reports again'
+              entity_id: '{{ field_clear_helper }}'
+        - alias: FIELD EMPTY - a zone dropped with the field but an exit-edge sensor
+            saw someone, a real departure
+          conditions:
+          - condition: template
+            value_template: '{{ fc_zones_with | length > 0 and fc_edge_seen | length
+              > 0 }}'
+          sequence:
+          - action: logbook.log
+            data:
+              name: '{{ log_name }}'
+              message: 'FIELD EMPTY from {{ fc_t | timestamp_custom(''%H:%M:%S'')
+                }} taken as a departure: {% for e in fc_edge_seen %}{{ states[e].name
+                }} at {{ states[e].last_changed.timestamp() | timestamp_custom(''%H:%M:%S'')
+                }} ({{ ''on since'' if states[e].state == ''on'' else ''went off'' }}){{ '', '' if
+                not loop.last else '''' }}{% endfor %}'
+              entity_id: '{{ field_clear_helper }}'
+    - if:
+      - condition: trigger
+        id: field_back
+      - condition: template
+        value_template: '{{ field_helper_set and is_state(field_clear_helper, ''on'')
+          }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: '{{ field_clear_helper }}'
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'FIELD CLEAR ENDED: the field reports again at {{ trigger.to_state.last_changed.timestamp()
+            | timestamp_custom(''%H:%M:%S'') }} (clear lasted {{ ((trigger.to_state.last_changed
+            - trigger.from_state.last_changed).total_seconds() / 60) | round(0) |
+            int }} min)'
+          entity_id: '{{ field_clear_helper }}'
+    - stop: field-clear bookkeeping done
+  - alias: Re-arm - the person arrived home, switch the fallback back on
+    conditions:
+    - condition: trigger
+      id: rearm
+    sequence:
+    - if:
+      - condition: state
+        entity_id: !input enable_switch
+        state: 'off'
+      then:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: !input enable_switch
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 're-armed: {{ trigger.to_state.name }} arrived home, so the fallback
+            is back on'
+          entity_id: '{{ enable_switch }}'
+  - alias: Sleepytime ends - a watched lamp was turned on (any window, any enable
+      switch)
+    conditions:
+    - condition: trigger
+      id: lamp_on
+    - condition: state
+      entity_id: !input sleepytime_helper
+      state: 'on'
+    sequence:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: !input sleepytime_helper
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'Sleepytime OFF: {{ trigger.to_state.name }} was turned on'
+        entity_id: '{{ sleepytime_helper }}'
+  - alias: Sleepytime ends at its latest time (any window, any enable switch)
+    conditions:
+    - condition: trigger
+      id: sleepytime_end
+    - condition: state
+      entity_id: !input sleepytime_helper
+      state: 'on'
+    sequence:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: !input sleepytime_helper
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'Sleepytime OFF: ended: {{ sleepytime_end[:5] }} boundary'
+        entity_id: '{{ sleepytime_helper }}'
+  - alias: Sleepytime ends - the couch hold has been off for the return gap (also
+      on the hourly check, so a restart cannot lose it)
+    conditions:
+    - condition: trigger
+      id:
+      - couch_gap_over
+      - backstop
+    - condition: state
+      entity_id: !input sleepytime_helper
+      state: 'on'
+    - condition: state
+      entity_id: !input couch_hold
+      state: 'off'
+    - condition: template
+      value_template: '{{ (now() - states[couch_hold].last_changed).total_seconds()
+        >= (return_gap_min | float(0)) * 60 }}'
+    sequence:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: !input sleepytime_helper
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'Sleepytime OFF: ended: couch empty {{ return_gap_min }} min'
+        entity_id: '{{ sleepytime_helper }}'
+  - alias: The Sleepytime light was switched off - Sleepytime at once if a person
+      did it and the couch is held or the return gap is running
+    conditions:
+    - condition: trigger
+      id: act_light_off
+    sequence:
+    - variables:
+        act_no_cause: "{{ trigger.to_state is not none and trigger.from_state is not
+          none\n   and trigger.to_state.state in ['on', 'off'] and trigger.from_state.state
+          != trigger.to_state.state\n   and trigger.to_state.context.parent_id is
+          none }}"
+        act_couch_on: '{{ is_state(couch_hold, ''on'') }}'
+        act_gap_running: '{{ is_state(couch_hold, ''off'') and (now() - states[couch_hold].last_changed).total_seconds()
+          < (return_gap_min | float(0)) * 60 }}'
+        lights_on: '{{ watched_lights | select(''is_state'', ''on'') | list }}'
+        tv_on: '{{ tv_entities | select(''is_state'', tv_on_states) | list }}'
+    - if:
+      - condition: state
+        entity_id: !input sleepytime_helper
+        state: 'off'
+      - condition: state
+        entity_id: !input enable_switch
+        state: 'on'
+      - condition: time
+        after: !input sleepytime_start
+        before: !input sleepytime_end
+      - condition: template
+        value_template: '{{ act_no_cause and (act_couch_on or act_gap_running) }}'
+      then:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: !input sleepytime_helper
+      - if:
+        - condition: template
+          value_template: '{{ lights_on | length > 0 }}'
+        then: !input off_actions
+      - if:
+        - condition: template
+          value_template: '{{ tv_on | length > 0 }}'
+        then: !input tv_off_actions
+      - alias: Sleepytime on actions
+        if:
+        - condition: template
+          value_template: 'true'
+        then: !input sleepytime_on_actions
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: Sleepytime ON (from {{ trigger.to_state.name }} switched off by
+            a person, {{ 'couch held' if act_couch_on else 'return gap running' }});
+            lights on were {{ lights_on | join(', ') if lights_on else 'none' }};
+            TV on {{ tv_on | join(', ') if tv_on else 'none' }}
+          entity_id: '{{ sleepytime_helper }}'
+      else:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'Sleepytime light {{ trigger.to_state.name }} off, nothing changed:
+            {{ ''switched off by an automation or script'' if not act_no_cause else
+            (''couch not held and no return gap running'' if not (act_couch_on or
+            act_gap_running) else ''Sleepytime already on, or outside the window,
+            or the enable switch is off'') }}'
+          entity_id: '{{ sleepytime_helper }}'
+    - stop: Sleepytime light handled
+  - alias: A lamp turned on while Sleepytime is off - nothing to decide
+    conditions:
+    - condition: trigger
+      id: lamp_on
+    sequence:
+    - stop: lamp turned on, no Sleepytime to end
+  default:
+  - variables:
+      lights_on: '{{ watched_lights | select(''is_state'', ''on'') | list }}'
+      tv_on: '{{ tv_entities | select(''is_state'', tv_on_states) | list }}'
+      sleepy_sensors_quiet: '{%- set q = (sleepytime_min | float(0)) * 60 %}{%- set
+        ns = namespace(ok=true, n=0) %} {%- for e in sleepytime_sensors %}{%- set
+        s = states[e] %} {%- if s is not none and s.state not in [''unavailable'',
+        ''unknown''] %}{%- set ns.n = ns.n + 1 %} {%- if s.state != ''off'' or (now()
+        - s.last_changed).total_seconds() < q %}{%- set ns.ok = false %}{%- endif
+        %} {%- endif %}{%- endfor %}{{ ns.ok and ns.n > 0 }}'
+      couch_aged: '{%- set s = states[couch_hold] %} {{- s is not none and s.state
+        == ''on'' and (now() - s.last_changed).total_seconds() >= (sleepytime_min
+        | float(0)) * 60 }}'
+      seating_aged: '{%- set s = states[seating_hold] %} {{- s is not none and s.state
+        == ''off'' and (now() - s.last_changed).total_seconds() >= (sleepytime_min
+        | float(0)) * 60 }}'
+      lamp_recent: '{%- set q = (sleepytime_min | float(0)) * 60 %}{%- set ns = namespace(r=false)
+        %} {%- for e in watched_lights %}{%- set s = states[e] %} {%- if s is not
+        none and s.state == ''on'' and (now() - s.last_changed).total_seconds() <
+        q %}{%- set ns.r = true %}{%- endif %} {%- endfor %}{{ ns.r }}'
+      field_all: '{{ ((field_sensors | list) + (field_fp2_sensors | list)) | unique | list }}'
+      field_clear: '{{ field_helper_set and (field_sensors | list | length) > 0 and
+        is_state(field_clear_helper, ''on'') and (field_sensors | select(''is_state'',
+        [''off'', ''unavailable'', ''unknown'']) | list | length) == (field_sensors | list | length) }}'
+      field_clear_since: >-
+        {%- set ns = namespace(t=0) -%}
+        {%- if field_clear -%}
+        {%- for e in field_sensors if states[e] is not none -%}
+        {%- set ns.t = [ns.t, states[e].last_changed.timestamp()] | max -%}
+        {%- endfor -%}
+        {%- endif -%}
+        {{ ns.t }}
+      field_clear_age_s: '{{ now().timestamp() - field_clear_since | float(0) if field_clear else 0 }}'
+      field_skip: '{{ field_all if field_clear else [] }}'
+      area_quiet: >-
+        {%- set q = (area_quiet_min | float(0)) * 60 -%}
+        {%- set ns = namespace(ok=true, n=0) -%}
+        {%- for e in area_sensors if e not in field_skip -%}
+        {%- set s = states[e] -%}
+        {%- if s is not none and s.state not in ['unavailable', 'unknown'] -%}
+        {%- set ns.n = ns.n + 1 -%}
+        {%- if s.state != 'off' or (now() - s.last_changed).total_seconds() < q -%}{%- set ns.ok = false -%}{%- endif -%}
+        {%- endif -%}
+        {%- endfor -%}
+        {{ ns.ok and ns.n > 0 }}
+      outside_quiet: >-
+        {%- set q = (field_backstop_quiet_min | float(0)) * 60 -%}
+        {%- set ns = namespace(ok=true, n=0) -%}
+        {%- for e in (area_sensors | list + rule_c_sensors | list) | unique if e not in field_all -%}
+        {%- set s = states[e] -%}
+        {%- if s is not none and s.state not in ['unavailable', 'unknown'] -%}
+        {%- set ns.n = ns.n + 1 -%}
+        {%- if s.state != 'off' or (now() - s.last_changed).total_seconds() < q -%}{%- set ns.ok = false -%}{%- endif -%}
+        {%- endif -%}
+        {%- endfor -%}
+        {{ ns.ok and ns.n > 0 }}
+      person_lamp: >-
+        {%- set ns = namespace(p=[]) -%}
+        {%- for e in watched_lights if field_clear -%}
+        {%- set s = states[e] -%}
+        {%- if s is not none and s.state == 'on' and s.last_changed.timestamp() > field_clear_since | float(0) and s.context.parent_id is none -%}
+        {%- set ns.p = ns.p + [e] -%}
+        {%- endif -%}
+        {%- endfor -%}
+        {{ ns.p }}
+      day_quiet_all: >-
+        {%- set q = (day_quiet_min | float(0)) * 60 -%}
+        {%- set ns = namespace(ok=true, n=0) -%}
+        {%- for e in area_sensors if e not in [] -%}
+        {%- set s = states[e] -%}
+        {%- if s is not none and s.state not in ['unavailable', 'unknown'] -%}
+        {%- set ns.n = ns.n + 1 -%}
+        {%- if s.state != 'off' or (now() - s.last_changed).total_seconds() < q -%}{%- set ns.ok = false -%}{%- endif -%}
+        {%- endif -%}
+        {%- endfor -%}
+        {{ ns.ok and ns.n > 0 }}
+      day_on_lights: '{{ day_lights | select(''is_state'', ''on'') | list }}'
+      day_snapshot: >-
+        {%- set ns = namespace(l=[]) -%}
+        {%- for e in day_on_lights -%}
+        {%- set a = states[e].attributes -%}
+        {%- set m = a.get('color_mode') -%}
+        {%- set b = a.get('brightness') -%}
+        {%- if m == 'color_temp' -%}{%- set d = {'brightness': b, 'color_temp_kelvin': a.get('color_temp_kelvin')} -%}
+        {%- elif m == 'xy' -%}{%- set d = {'brightness': b, 'xy_color': a.get('xy_color') | list} -%}
+        {%- elif m == 'hs' -%}{%- set d = {'brightness': b, 'hs_color': a.get('hs_color') | list} -%}
+        {%- elif m == 'rgb' -%}{%- set d = {'brightness': b, 'rgb_color': a.get('rgb_color') | list} -%}
+        {%- else -%}{%- set d = {'brightness': b} -%}
+        {%- endif -%}
+        {%- set ns.l = ns.l + [{'entity_id': e, 'data': dict(d.items() | rejectattr('1', 'none') | list)}] -%}
+        {%- endfor -%}
+        {{ ns.l }}
+      day_decider: >-
+        {%- set ns = namespace(id='', t=0) -%}
+        {%- for e in area_sensors -%}
+        {%- set s = states[e] -%}
+        {%- if s is not none and s.state not in ['unavailable', 'unknown'] and s.last_changed.timestamp() > ns.t -%}
+        {%- set ns.id = e -%}{%- set ns.t = s.last_changed.timestamp() -%}
+        {%- endif -%}
+        {%- endfor -%}
+        {{ ns.id == trigger.entity_id | default(ns.id) }}
+      day_ok: '{{ day_quiet_all and not field_clear and tv_on | length == 0 }}'
+      rule_c_quiet: '{%- set q = (rule_c_quiet_min | float(0)) * 60 %}{%- set ns =
+        namespace(ok=true, n=0) %} {%- for e in rule_c_sensors %}{%- set s = states[e]
+        %} {%- if s is not none and s.state not in [''unavailable'', ''unknown'']
+        %}{%- set ns.n = ns.n + 1 %} {%- if s.state != ''off'' or (now() - s.last_changed).total_seconds()
+        < q %}{%- set ns.ok = false %}{%- endif %} {%- endif %}{%- endfor %}{{ ns.ok
+        and ns.n > 0 }}'
+      couch_held: '{{ is_state(couch_hold, ''on'') }}'
+      seating_held: '{{ is_state(seating_hold, ''on'') }}'
+      in_bed: '{{ bed_witness | select(''is_state'', ''on'') | list | length > 0 }}'
+      sleepy_ok: '{{ couch_aged and seating_aged and sleepy_sensors_quiet and not
+        lamp_recent }}'
+      rule_b: '{{ area_quiet and in_bed and not field_clear }}'
+      rule_c: '{{ not couch_held and not seating_held and rule_c_quiet and not field_clear
+        }}'
+      backstop_ok: '{{ field_clear and field_clear_age_s >= (field_backstop_min | float(0))
+        * 60 and tv_on | length == 0 and outside_quiet and person_lamp | length == 0
+        }}'
+      sleepy_window: >-
+        {%- set t = now().strftime('%H:%M:%S') -%}
+        {%- set a = sleepytime_start[:8] -%}
+        {%- set b = sleepytime_end[:8] -%}
+        {{ (t >= a and t < b) if a < b else (t >= a or t < b) }}
+      backstop_why: >-
+        {%- set ns = namespace(w=[]) -%}
+        {%- if not sleepy_window -%}{%- set ns.w = ns.w + ['outside the Sleepytime window'] -%}{%- endif -%}
+        {%- if field_clear_age_s < (field_backstop_min | float(0)) * 60 -%}{%- set ns.w = ns.w + ['field clear under ' ~ field_backstop_min ~ ' min'] -%}{%- endif -%}
+        {%- if tv_on | length > 0 -%}{%- set ns.w = ns.w + ['TV on'] -%}{%- endif -%}
+        {%- if not outside_quiet -%}{%- set ns.w = ns.w + ['sensors outside the field not quiet ' ~ field_backstop_quiet_min ~ ' min'] -%}{%- endif -%}
+        {%- if person_lamp | length > 0 -%}{%- set ns.w = ns.w + ['blocked until the field reports again: ' ~ person_lamp | join(', ') ~ ' turned on by a person during the field clear'] -%}{%- endif -%}
+        {{ ns.w | join(', ') if ns.w else 'ready' }}
+      held_field: >-
+        {%- if field_clear -%}
+        ; FIELD CLEAR since {{ field_clear_since | float(0) | timestamp_custom('%H:%M:%S') }}
+        ({{ (field_clear_age_s / 60) | round(0) | int }} min): Rule C and Rule B do not count it as quiet,
+        backstop: {{ backstop_why }}
+        {%- endif -%}
+  - alias: The day-quiet event is for the day rule only (inside the night window it
+      is ignored)
+    condition: or
+    conditions:
+    - condition: not
+      conditions:
+      - condition: trigger
+        id: day_quiet
+    - condition: not
+      conditions:
+      - condition: time
+        after: !input start_time
+        before: !input end_time
+  - alias: The field-clear backstop timer is for the backstop only (without the helper
+      it does nothing)
+    condition: or
+    conditions:
+    - condition: not
+      conditions:
+      - condition: trigger
+        id: field_backstop
+    - condition: template
+      value_template: '{{ field_helper_set }}'
+  - alias: Sleepytime starts - everything it needs is true, so the helper goes on
+      and the lamps and TV go off at once
+    if:
+    - condition: state
+      entity_id: !input sleepytime_helper
+      state: 'off'
+    - condition: state
+      entity_id: !input enable_switch
+      state: 'on'
+    - condition: time
+      after: !input sleepytime_start
+      before: !input sleepytime_end
+    - condition: template
+      value_template: '{{ sleepy_ok }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: !input sleepytime_helper
+    - if:
+      - condition: template
+        value_template: '{{ lights_on | length > 0 }}'
+      then: !input off_actions
+    - if:
+      - condition: template
+        value_template: '{{ tv_on | length > 0 }}'
+      then: !input tv_off_actions
+    - alias: Sleepytime on actions
+      if:
+      - condition: template
+        value_template: 'true'
+      then: !input sleepytime_on_actions
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: Sleepytime ON (couch held and seating not held for {{ sleepytime_min
+          }} min, Sleepytime sensors quiet {{ sleepytime_min }} min, no lamp turned
+          on within {{ sleepytime_min }} min); lights on were {{ lights_on | join(',
+          ') if lights_on else 'none' }}; TV on {{ tv_on | join(', ') if tv_on else
+          'none' }}; trigger {{ trigger.id }}
+        entity_id: '{{ sleepytime_helper }}'
+    - stop: Sleepytime started
+  - alias: Day rule - outside the night window (nothing else runs there)
+    if:
+    - condition: not
+      conditions:
+      - condition: time
+        after: !input start_time
+        before: !input end_time
+    then:
+    - choose:
+      - alias: DAY RULE - the whole area quiet, no TV, no field clear, so the day lights
+          fade off
+        conditions:
+        - condition: state
+          entity_id: !input enable_switch
+          state: 'on'
+        - condition: template
+          value_template: '{{ day_enabled and day_on_lights | length > 0 and day_ok }}'
+        sequence:
+        - variables:
+            day_prior: '{{ day_snapshot }}'
+            day_off_lights: '{{ day_on_lights }}'
+        - action: light.turn_off
+          target:
+            entity_id: '{{ day_off_lights }}'
+          data:
+            transition: !input day_fade_s
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'DAY RULE: every sensor of the whole-area set quiet {{ day_quiet_min
+              }} min, TV not on, no field clear; {{ day_off_lights | join('', '')
+              }} off with a {{ day_fade_s }} s fade; any sensor of the set reporting
+              within {{ grace_min }} min restores them; trigger {{ trigger.id }}'
+            entity_id: '{{ enable_switch }}'
+        - alias: DAY GRACE - wait for any sensor of the set to report
+          wait_for_trigger:
+          - trigger: state
+            entity_id: !input area_sensors
+            to: 'on'
+          timeout:
+            minutes: !input grace_min
+          continue_on_timeout: true
+        - if:
+          - condition: template
+            value_template: '{{ wait.trigger is not none }}'
+          then:
+          - repeat:
+              for_each: '{{ day_prior }}'
+              sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: '{{ repeat.item.entity_id }}'
+                data: '{{ repeat.item.data }}'
+          - action: logbook.log
+            data:
+              name: '{{ log_name }}'
+              message: 'DAY GRACE RESTORE: {{ wait.trigger.to_state.name }} reported
+                within {{ grace_min }} min of the day off; restored {{ day_prior |
+                map(attribute=''entity_id'') | join('', '') }} as they were (brightness
+                and colour)'
+              entity_id: '{{ enable_switch }}'
+      - alias: held - the whole area is quiet for the day time but a field clear or
+          a TV blocks the day rule
+        conditions:
+        - condition: state
+          entity_id: !input enable_switch
+          state: 'on'
+        - condition: template
+          value_template: '{{ day_enabled and day_on_lights | length > 0 and day_quiet_all
+            and not day_ok and trigger.id == ''day_quiet'' and day_decider }}'
+        sequence:
+        - action: logbook.log
+          data:
+            name: '{{ log_name }}'
+            message: 'held: DAY RULE - the whole area quiet {{ day_quiet_min }} min
+              but {{ ''a field clear (never counts as quiet)'' if field_clear else
+              '''' }}{{ '' and '' if field_clear and tv_on | length > 0 else '''' }}{{
+              ''the TV is on: '' ~ tv_on | join('', '') if tv_on | length > 0 else
+              '''' }}; {{ day_on_lights | join('', '') }} stay on'
+            entity_id: '{{ enable_switch }}'
+    - stop: outside the night window, the day rule has been judged
+  - alias: While Sleepytime is on, Rules B and C do not run
+    condition: state
+    entity_id: !input sleepytime_helper
+    state: 'off'
+  - alias: Only inside the window, only with the switch on
+    condition: and
+    conditions:
+    - condition: time
+      after: !input start_time
+      before: !input end_time
+    - condition: state
+      entity_id: !input enable_switch
+      state: 'on'
+  - alias: Only if something it watches is still on
+    condition: template
+    value_template: '{{ lights_on | length > 0 or tv_on | length > 0 }}'
+  - choose:
+    - alias: RULE B or RULE C - lights off (Rule B also the TV)
+      conditions:
+      - condition: template
+        value_template: '{{ (rule_b or rule_c) and (lights_on | length > 0 or (rule_b
+          and tv_on | length > 0)) }}'
+      sequence:
+      - if:
+        - condition: template
+          value_template: '{{ lights_on | length > 0 }}'
+        then: !input off_actions
+      - if:
+        - condition: template
+          value_template: '{{ rule_b and tv_on | length > 0 }}'
+        then: !input tv_off_actions
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: '{{ ''RULE B (whole area quiet '' ~ area_quiet_min ~ '' min'' ~
+            ('', field clear: judged on the sensors outside the FP2 only'' if field_clear
+            else '''') ~ '', in bed)'' if rule_b else '''' }}{{ '' and '' if rule_b
+            and rule_c else '''' }}{{ ''RULE C (couch not held, seating not held, Rule
+            C sensors quiet '' ~ rule_c_quiet_min ~ '' min)'' if rule_c else
+            '''' }}: lights off; lights on were {{ lights_on | join('', '') if lights_on
+            else ''none'' }}; TV on {{ tv_on | join('', '') if tv_on else ''none''
+            }}; trigger {{ trigger.id }}'
+          entity_id: '{{ enable_switch }}'
+      - alias: Decision guard - wait until the lights (and the TV Rule B turns off)
+          read off, so a second trigger of this decision finds nothing to do
+        wait_template: '{{ watched_lights | select(''is_state'', ''on'') | list |
+          length == 0 and (not (rule_b and tv_on | length > 0) or tv_entities | select(''is_state'',
+          tv_on_states) | list | length == 0) }}'
+        timeout:
+          seconds: !input decision_wait_s
+        continue_on_timeout: true
+    - alias: FIELD-CLEAR BACKSTOP - inside the Sleepytime window only, lights off, no
+        Sleepytime, no TV off
+      conditions:
+      - condition: time
+        after: !input sleepytime_start
+        before: !input sleepytime_end
+      - condition: template
+        value_template: '{{ backstop_ok and lights_on | length > 0 }}'
+      sequence:
+      - if:
+        - condition: template
+          value_template: '{{ lights_on | length > 0 }}'
+        then: !input off_actions
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'FIELD-CLEAR BACKSTOP: empty or a still sleeper, either way dark
+            (field clear {{ (field_clear_age_s / 60) | round(0) | int }} min since
+            {{ field_clear_since | float(0) | timestamp_custom(''%H:%M:%S'') }}, TV
+            not on, sensors outside the FP2 field quiet {{ field_backstop_quiet_min
+            }} min, no person turned a watched light on during the clear); Sleepytime
+            not turned on, TV untouched; lights on were {{ lights_on | join('', '')
+            }}; trigger {{ trigger.id }}'
+          entity_id: '{{ enable_switch }}'
+      - alias: Decision guard - wait until the lights read off
+        wait_template: '{{ watched_lights | select(''is_state'', ''on'') | list |
+          length == 0 }}'
+        timeout:
+          seconds: !input decision_wait_s
+        continue_on_timeout: true
+    - alias: A rule is true but nothing it would turn off is on (a repeat of a decision
+        already made) - no decision, no line
+      conditions:
+      - condition: template
+        value_template: '{{ rule_b or rule_c }}'
+      sequence:
+      - stop: nothing to turn off
+    default:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'held: {{ lights_on | join('', '') }}{{ '', '' ~ tv_on | join('',
+          '') if tv_on else '''' }} still on; Sleepytime not on (couch {{ ''held ''
+          ~ sleepytime_min ~ '' min'' if couch_aged else (''held under '' ~ sleepytime_min
+          ~ '' min'' if couch_held else ''not held'') }}, seating {{ ''clear '' ~
+          sleepytime_min ~ '' min'' if seating_aged else (''held'' if seating_held
+          else ''clear under '' ~ sleepytime_min ~ '' min'') }}, Sleepytime sensors
+          {{ ''quiet'' if sleepy_sensors_quiet else ''not quiet '' ~ sleepytime_min
+          ~ '' min'' }}{{ '', a lamp was turned on within '' ~ sleepytime_min ~ ''
+          min'' if lamp_recent else '''' }}); Rule B {{ ''area quiet'' if area_quiet
+          else ''area not quiet '' ~ area_quiet_min ~ '' min'' }}, {{ ''in bed'' if
+          in_bed else ''not in bed'' }}; Rule C {{ ''quiet'' if rule_c_quiet else
+          ''not quiet '' ~ rule_c_quiet_min ~ '' min'' }}{{ '', couch held'' if couch_held
+          else '''' }}{{ '', seating held'' if seating_held else '''' }}{{ held_field
+          }}; trigger {{ trigger.id }}'
+        entity_id: '{{ enable_switch }}'
