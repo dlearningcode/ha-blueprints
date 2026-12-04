@@ -1,22 +1,18 @@
 blueprint:
   name: Area Voice Commands
-  description: NS-168 (2026-10-29, pseudocode revision 35, D-SAT-149). The wake word
-    plus a phrase from one of five families, said to the area's satellite, sends a
-    command to the area's Occupancy Engine (event area_occupancy_command with this
-    area's key). 1 "I'm here" = a move-in (kind im_here). 2 "keep the lights on" =
-    a human-only action (kind human) and Lighting Automations off (manual mode, A18);
-    NS-224 (2026-11-16, D-SAT-169) adds "keep or leave the lights off" to the same
-    family, same handling. 3 the child clear (kind child_clear; only where the area
-    has a child, named by the child names input). 4 Sleepytime off (deliberate only)
-    = Sleepytime off through the shared Sleepytime script with source local (NS-230,
-    2026-11-30, D-PRN-291, D-PRN-297), plus kind human, then (NS-190, 2026-10-31)
-    the event area_occupancy_engine kind sleepytime_ended_by_person, which the lighting
-    hanger's L12 and any other hanger can act on (kept, D-PRN-296). 5 (NS-189, 2026-10-31)
-    resume auto lighting = kind resume_auto (the engine treats it as a human-only
-    action, then the lighting hanger relights by mode; Sleepytime wins). Exact sentences
-    are matched before the conversation agent sees anything; commands said to any
-    other satellite are ignored by this instance. Every phrase list is an input, defaulting
-    to the first area's sets. The revision history is this file's commits.
+  description: 'The wake word plus a phrase from one of seven families, said to the area''s
+    satellite, sends one command event to the area''s Occupancy Engine: area_occupancy_command
+    with this area''s key, the kind, source local and via voice. 1 "I''m here" (im_here).
+    2 "keep the lights on" or "off" (human; Lighting Automations off). 3 the child clear
+    (child_clear; only where the area has a child). 4 Sleepytime off (a verb is required:
+    "turn off | end | stop | cancel | disable Sleepytime") and 5 the bare word "Sleepytime"
+    = Sleepytime on, both through the shared Sleepytime script (source local, via voice;
+    the engine announces the end). 6 resume auto lighting (resume_auto). 7 register or
+    check out this room (register, checkout; "this room" by default, plus any sentences
+    you add for the area''s own name, said to its own satellite). Revision 48 (2026-12-03, NS-231): one event for every
+    kind with source and via. Exact sentences are matched before the conversation agent
+    sees anything; commands said to any other satellite are ignored by this instance.
+    Every phrase list is an input with a default. History: the commits of dlearningcode/ha-blueprints.'
   domain: automation
   author: Dion (built by Claude)
   homeassistant:
@@ -29,7 +25,7 @@ blueprint:
         area_key:
           name: Area key
           description: The key the area's Occupancy Engine listens for (for example
-            master_bedroom).
+            bedroom).
           selector:
             text:
               multiline: false
@@ -129,12 +125,47 @@ blueprint:
             text:
               multiline: false
               multiple: true
-        sleepy_off_phrases:
-          name: Sleepytime off family (deliberate only)
+        sleepy_on_phrases:
+          name: Sleepytime on family (the bare word, rev 48)
+          description: 'The bare word said to the room''s own satellite is a local Sleepytime-on:
+            High and protected (D-PRN-305 rule 1). The off family below always needs
+            a verb.'
           default:
-          - '[(turn off | end | stop | cancel | disable)] (sleepytime | sleepy time)'
-          - '[let''s] wake up [the] (master | bedroom | master bedroom)'
+          - (sleepytime | sleepy time)
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        sleepy_off_phrases:
+          name: Sleepytime off family (deliberate only; a verb is required)
+          default:
+          - (turn off | end | stop | cancel | disable) (sleepytime | sleepy time)
+          - '[let''s] wake up [the] bedroom'
           - (i'm | i am) (up | awake)
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        register_phrases:
+          name: Register this room family (rev 48)
+          description: 'A list of exact sentences. The default has the "this room" sentence
+            only. To let this area''s own name or alias work too, add one sentence per
+            name, for example "(register | check in) [in] [the] bedroom". Do not use
+            wildcard slots: they would take sentences meant for other areas or for
+            the house assistant.'
+          default:
+          - (register | check in) [in] this room
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        checkout_phrases:
+          name: Check out this room family (rev 48)
+          description: 'A list of exact sentences. The default has the "this room" sentence
+            only. Add this area''s own name or alias as more sentences, for example
+            "check out [of] [the] bedroom". No wildcard slots.'
+          default:
+          - check out [of] this room
           selector:
             text:
               multiline: false
@@ -176,8 +207,17 @@ triggers:
   command: !input child_clear_phrases
   id: child_clear
 - trigger: conversation
+  command: !input sleepy_on_phrases
+  id: sleepy_on
+- trigger: conversation
   command: !input sleepy_off_phrases
   id: sleepy_off
+- trigger: conversation
+  command: !input register_phrases
+  id: register
+- trigger: conversation
+  command: !input checkout_phrases
+  id: checkout
 - trigger: conversation
   command: !input resume_phrases
   id: resume_auto
@@ -189,6 +229,7 @@ conditions:
 actions:
 - variables:
     heard: '{{ trigger.sentence | default('''') }}'
+    area_title: '{{ area_name(satellite) | default(log_name, true) }}'
     sleepy: '{{ sleepytime | length > 0 and is_state(sleepytime, ''on'') }}'
 - choose:
   - alias: 1 I'm here, a move-in
@@ -201,7 +242,9 @@ actions:
         area: '{{ area_key }}'
         heard: '{{ heard }}'
         kind: im_here
-        source: voice
+        source: local
+        via: voice
+        requested_by: '{{ log_name }} heard: {{ heard }}'
     - if:
       - condition: template
         value_template: '{{ sleepy }}'
@@ -223,7 +266,9 @@ actions:
         area: '{{ area_key }}'
         heard: '{{ heard }}'
         kind: human
-        source: voice
+        source: local
+        via: voice
+        requested_by: '{{ log_name }} heard: {{ heard }}'
     - set_conversation_response: Okay, I'll leave the lights as they are.
   - alias: 3 Child clear (only where the area has a child)
     conditions:
@@ -239,11 +284,13 @@ actions:
           area: '{{ area_key }}'
           heard: '{{ heard }}'
           kind: child_clear
-          source: voice
+          source: local
+          via: voice
+          requested_by: '{{ log_name }} heard: {{ heard }}'
       - set_conversation_response: Okay, the {{ child_name }} is clear.
       else:
       - set_conversation_response: This room has no child area to clear.
-  - alias: 4 Sleepytime off (deliberate)
+  - alias: '4 Sleepytime off (deliberate, a verb is required): only the shared Sleepytime script call; the engine announces the end (rev 48, D-PRN-317)'
     conditions:
     - condition: trigger
       id: sleepy_off
@@ -252,31 +299,45 @@ actions:
       - condition: template
         value_template: '{{ sleepy }}'
       then:
-      - alias: Sleepytime off through the shared Sleepytime script, source local (NS-230,
-          D-PRN-291, D-PRN-297)
+      - alias: Sleepytime off through the shared Sleepytime script, source local, via voice (NS-230, D-PRN-291, D-PRN-297)
         action: script.area_sleepytime_set
         data:
           area: '{{ area_key }}'
           sleepytime_helper: '{{ sleepytime }}'
           state: 'off'
           source: local
+          via: voice
           requested_by: '{{ log_name }} heard: {{ heard }}'
-      - event: area_occupancy_command
-        event_data:
-          area: '{{ area_key }}'
-          heard: '{{ heard }}'
-          kind: human
-          source: voice
-      - alias: A person ended Sleepytime (NS-190, kept by D-PRN-296; the lighting hanger's
-          L12 and any other hanger act on it)
-        event: area_occupancy_engine
-        event_data:
-          area: '{{ area_key }}'
-          kind: sleepytime_ended_by_person
-          source: voice
       - set_conversation_response: Rise and shine. Sleepytime is off.
       else:
       - set_conversation_response: Sleepytime was already off.
+  - alias: '4b Sleepytime on (the bare word, rev 48): a local Sleepytime-on through the shared script (High and protected, D-PRN-305 rule 1)'
+    conditions:
+    - condition: trigger
+      id: sleepy_on
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ sleepytime | length == 0 }}'
+        sequence:
+        - set_conversation_response: This room has no Sleepytime.
+      - conditions:
+        - condition: template
+          value_template: '{{ sleepy }}'
+        sequence:
+        - set_conversation_response: Sleepytime is already on.
+      default:
+      - alias: Sleepytime on through the shared Sleepytime script, source local, via voice
+        action: script.area_sleepytime_set
+        data:
+          area: '{{ area_key }}'
+          sleepytime_helper: '{{ sleepytime }}'
+          state: 'on'
+          source: local
+          via: voice
+          requested_by: '{{ log_name }} heard: {{ heard }}'
+      - set_conversation_response: Good night. Sleepytime is on, so the lights stay off.
   - alias: 5 Resume auto lighting (NS-189)
     conditions:
     - condition: trigger
@@ -287,7 +348,9 @@ actions:
         area: '{{ area_key }}'
         heard: '{{ heard }}'
         kind: resume_auto
-        source: voice
+        source: local
+        via: voice
+        requested_by: '{{ log_name }} heard: {{ heard }}'
     - if:
       - condition: template
         value_template: '{{ sleepy }}'
@@ -296,6 +359,34 @@ actions:
           lighting has been re-enabled.
       else:
       - set_conversation_response: Okay, back to automatic lighting.
+  - alias: '7 Register this room (rev 48, D-PRN-312): a local register, High at once'
+    conditions:
+    - condition: trigger
+      id: register
+    sequence:
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ area_key }}'
+        heard: '{{ heard }}'
+        kind: register
+        source: local
+        via: voice
+        requested_by: '{{ log_name }} heard: {{ heard }}'
+    - set_conversation_response: Okay, the {{ area_title }} is registered.
+  - alias: '7b Check out this room (rev 48, D-PRN-312): the engine''s own checkout, Sleepytime left as it is'
+    conditions:
+    - condition: trigger
+      id: checkout
+    sequence:
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ area_key }}'
+        heard: '{{ heard }}'
+        kind: checkout
+        source: local
+        via: voice
+        requested_by: '{{ log_name }} heard: {{ heard }}'
+    - set_conversation_response: Okay, the {{ area_title }} is checked out.
 - action: logbook.log
   data:
     name: '{{ log_name }}'
