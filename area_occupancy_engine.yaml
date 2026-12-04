@@ -11,6 +11,10 @@ blueprint:
     calls no light, switch, satellite or display action: the lighting and satellite
     hangers read the board and its events.
 
+    Revision 48.1 (2026-12-04, card NS-239): a light change made by an automation
+    that a clock, sun or start trigger began (its context has no parent) now reads
+    as Home Assistant, not outside; two log lines reworded.
+
     Revision 48 (2026-12-03, card NS-231): Sleepytime is proved, not declared; a
     validated exit writes Low; a person''s action in P after the last G counts at
     quiet; register and check out by command; one inbound event. History: the
@@ -1619,8 +1623,10 @@ actions:
       %}{% if states[s] is not none %}{% set ns.l = ns.l + [states[s].context.id[-12:]]
       %}{% endif %}{% endfor %}{{ ns.l }}'
     src: '{% if not ctx_has %}outside{% elif ctx_parent %}auto{% elif ctx_user %}person{%
-      elif ctx_id | length > 11 and ctx_id[-12:] in voice_suffixes %}voice{% else
-      %}outside{% endif %}'
+      elif ctx_id | length > 11 and ctx_id[-12:] in voice_suffixes %}voice{% elif ctx_id
+      | length > 0 and ((states.automation | selectattr(''context.id'', ''eq'', ctx_id) | list
+      | count > 0) or (states.script | selectattr(''context.id'', ''eq'', ctx_id) | list
+      | count > 0)) %}auto{% else %}outside{% endif %}'
 - alias: 'rev 48 (R-081, D-PRN-300 stand-in) a change with no context that returns a light to the state it had before Home Assistant''s last command to it, within the correction window of that command, is the device saying the command did not land: no person (ctx_corr). The state it leaves was entered at Lighting last set (within the report margin) and the change comes within the window after it'
   variables:
     ctx_corr: '{%- if ev_id in [''outer'', ''sl_change''] and trig_ent not in (outer_l + inner_l) and src == ''outside'' and trigger.to_state is not none and trigger.from_state is not none -%}{%- set h = ls_raw if ls_raw is string else (ls_raw | first | default('''')) -%}{%- set ls = (as_timestamp(states(h), 0) if h | length > 0 else 0) -%}{%- set d = trigger.to_state.last_changed.timestamp() - ls -%}{%- set e = (trigger.from_state.last_changed.timestamp() - ls) | abs -%}{{ ls > 0 and d >= 0 and d <= (correction_s | float(30)) and e <= (ls_margin_s | float(10)) }}{%- else -%}False{%- endif -%}'
@@ -3033,7 +3039,7 @@ actions:
           data:
             name: '{{ log_name }}'
             message: 'E8 outer ignored: {{ trig_ent }} changed with a parent context
-              (an automation or script), by a person through Home Assistant, by Home
+              (an automation or script) or an automation''s own run (rev 48.1), by a person through Home Assistant, by Home
               Assistant voice (source {{ src }}), or from/to unavailable; not an outer
               press{{ '' (rev 48, R-081: it returned the light to its state before Home Assistant''''s last command within '' ~ correction_s ~ '' s: the device correcting itself)'' if ctx_corr else '''' }}'
             entity_id: '{{ occupancy_helper }}'
@@ -3241,7 +3247,7 @@ actions:
       - action: logbook.log
         data:
           name: '{{ log_name }}'
-          message: 'E8 LIGHTS OUT ON (fix 3b, R2): source {{ lon_src }}, not local, no proof (no still zone reporting, no Human entry, no person''s Medium){{ ''; '' ~ (lon_ord | join('', '')) ~ '' reporting is not proof'' if lon_ord | count > 0 else '''' }}: Sleepytime on, the lights stay dark; {{ ''registered at Low'' if (not registered and lon_ord | count > 0) else (''occupancy '' ~ states(occupancy_helper) ~ '', level '' ~ states(confidence_select)) }}; at Low the {{ proof_watch_min }}-minute sleeper window runs, then the dark call'
+          message: 'E8 LIGHTS OUT ON (fix 3b, R2): source {{ lon_src }}, not local, no proof (no still zone reporting, Human entry {{ ''on, not proof while an exit-transition story is open'' if he_on else ''off'' }}, no person''s Medium){{ ''; '' ~ (lon_ord | join('', '')) ~ '' reporting is not proof'' if lon_ord | count > 0 else '''' }}: Sleepytime on, the lights stay dark; {{ ''registered at Low'' if (not registered and lon_ord | count > 0) else (''occupancy '' ~ states(occupancy_helper) ~ '', level '' ~ states(confidence_select)) }}; at Low the {{ proof_watch_min }}-minute sleeper window runs, then the dark call'
           entity_id: '{{ occupancy_helper }}'
     - alias: E8 In the child -> pause the child's watch (the flag stays)
       if:
