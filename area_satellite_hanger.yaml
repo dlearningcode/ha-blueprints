@@ -1,0 +1,904 @@
+blueprint:
+  name: Area Satellite Hanger
+  description: "The voice-satellite side of the Area Occupancy Concierge for one area. While the area's Satellite Automations helper is on, it wakes and unmutes the area's satellite on a G in an empty area, then follows the occupancy helper, the stepped-into-the-child mark, Sleepytime and the Concierge's events (event type area_occupancy_concierge, kinds take_back, courtesy_call, moved_in and into_child, matched on this area's key). Every mute and unmute goes through your mute script; a courtesy call (S9) unmutes regardless of Do Not Disturb and the person-mute list and changes neither, and when the call ends (S10) the display goes back to its home screen. Sleepytime on keeps the satellite a listening night clock (S12); Sleepytime off sends the View Assist display to the mode's home screen (S13). Each rule is its own choose branch named by its rule id.\n\nRevision 44.1 (2026-12-09, card NS-251): listens for area_occupancy_concierge (the Area Occupancy Concierge, formerly the Area Occupancy Engine); wording only; the mute script input has no default. History: the commits of dlearningcode/ha-blueprints."
+  domain: automation
+  author: Dion (built by Claude)
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    area_setup:
+      name: Area
+      icon: mdi:floor-plan
+      input:
+        area_key:
+          name: Area key
+          description: The key the Area Occupancy Concierge puts in the "area" field
+            of its events for this area (for example bedroom). Events for any
+            other area are ignored.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        log_name:
+          name: Log name
+          description: Name shown on every logbook line this hanger writes.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+    board:
+      name: Board (helpers)
+      icon: mdi:clipboard-text
+      input:
+        satellite_automations:
+          name: Satellite Automations helper
+          description: This area's Satellite Automations helper. When it is off the
+            hanger does nothing (manual mode).
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        occupancy_helper:
+          name: Occupancy helper
+          description: Read only. Also the entity every logbook line from this hanger
+            is attached to.
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        stepped_into_child:
+          name: Stepped into child mark
+          description: 'Read only. Written by the Concierge. Rev 35: optional; leave
+            empty where the area has none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        visit_snapshot:
+          name: Visit snapshot helper (NS-210)
+          description: Read only. Optional (rev 42 v4, F3); leave empty where the
+            area has none. The same helper the Concierge writes. While its pause is held
+            (h 1) a G still wakes the satellite (S1), as the lighting hanger L1 does.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        sleepytime:
+          name: Sleepytime (Lights out) helper
+          description: 'Read only. Rev 35: optional; leave empty where the area has
+            none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        courtesy_timer:
+          name: Courtesy call timer
+          description: S10 runs when this timer is cancelled (a courtesy call or ask
+            answered, or cancelled by a G or Lights out).
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: false
+              reorder: false
+    sensors:
+      name: Transition sensors
+      icon: mdi:motion-sensor
+      input:
+        normal_g:
+          name: Normal G sensors
+          description: Gateway sensors of the area's normal transitions.
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        child_g:
+          name: Child G sensors
+          description: Gateway sensors of the area's child transitions. Leave empty
+            if there are none.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+    satellite:
+      name: Satellite
+      icon: mdi:tablet-dashboard
+      input:
+        screen_switch:
+          name: Screen switch
+          description: On wakes the screen, off puts it to sleep.
+          selector:
+            entity:
+              domain:
+              - switch
+              multiple: false
+              reorder: false
+        screen_always_on_switch:
+          name: Screen always-on switch (optional)
+          description: Turned on with the screen at every wake and off with it at
+            every sleep, so the tablet's own timeout cannot darken a woken screen
+            (night clock all night). Empty = screen switch only. Added 2026-10-12
+            (D-SAT-091 belt and suspenders, restored for the hanger).
+          default: ''
+          selector:
+            entity:
+              domain:
+              - switch
+              multiple: false
+              reorder: false
+        mute_switch:
+          name: Mute switch
+          description: Read only since NS-149 Phase 3 (2026-10-12) - every mute and
+            unmute goes through the mute script below (D-SAT-017, NS-080 single entry
+            point). On = muted.
+          selector:
+            entity:
+              domain:
+              - switch
+              multiple: false
+              reorder: false
+        satellite_entity:
+          name: Satellite
+          description: The assist_satellite entity of this area's satellite, passed
+            to the mute script.
+          selector:
+            entity:
+              domain:
+              - assist_satellite
+              multiple: false
+              reorder: false
+        mute_script:
+          name: Mute script
+          description: Your satellite mute script, the single entry point for every mute and unmute.
+            The hanger calls it with action mute or unmute; source override for the
+            ask (S7) and a courtesy call (S9), so the 30 s unmute goes through a person
+            mute or Do Not Disturb without changing either; source automation for
+            everything else.
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+        dnd_switch:
+          name: Do Not Disturb switch
+          description: Read only. While it is on, S1, S5, S6 and S11 do not unmute
+            and S10 mutes again. S7 and S9 override it.
+          selector:
+            entity:
+              domain:
+              - switch
+              multiple: false
+              reorder: false
+        person_mute_list:
+          name: Person-mute list helper
+          description: Read only. A house-wide input_text holding a comma-separated
+            list of satellites muted by a person, each entry being the satellite's
+            mute switch object_id without the trailing _mute (see the mute script).
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        person_mute_key:
+          name: This satellite's entry in the person-mute list
+          description: The mute switch's object_id without the trailing _mute. For
+            switch.bedroom_satellite_mute that is bedroom_satellite.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        va_display:
+          name: View Assist display
+          description: The View Assist display sensor used to show the "Sleepytime
+            on" message (the same device and entity the occupancy failsafe uses for
+            its check-in prompt, for example sensor.view_assist_bedroom).
+          selector:
+            entity:
+              domain:
+              - sensor
+              multiple: false
+              reorder: false
+        prompt_path:
+          name: Courtesy call prompt page
+          description: The View Assist page the courtesy call (script.area_courtesy_call)
+            shows its prompt on. When a call ends (S10) while the display still shows
+            this page, the display goes straight to its home screen (NS-227).
+          default: /view-assist/info
+          selector:
+            text:
+              multiline: false
+              multiple: false
+    tuning:
+      name: Tuning
+      icon: mdi:tune
+      collapsed: true
+      input:
+        mute_on_entering_child:
+          name: Mute on entering the child
+          description: 'The child transition''s "mute on entering" setting. On: S4
+            mutes the satellite when the guest steps into the child, and S8 mutes
+            after an unanswered ask while stepped into the child.'
+          default: true
+          selector:
+            boolean: {}
+        message_seconds:
+          name: Message time
+          description: How long S11 shows the Sleepytime message before the screen
+            goes back to sleep.
+          default: 10
+          selector:
+            number:
+              min: 1.0
+              max: 120.0
+              unit_of_measurement: seconds
+              mode: box
+              step: 1.0
+        message_title:
+          name: Sleepytime message title
+          default: Sleepytime on
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        message_text:
+          name: Sleepytime message text
+          default: The lights stay off until Sleepytime is turned off.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+mode: queued
+max: 50
+max_exceeded: warning
+variables:
+  area_key: !input area_key
+  log_name: !input log_name
+  satellite_automations: !input satellite_automations
+  occupancy_helper: !input occupancy_helper
+  stepped_raw: !input stepped_into_child
+  sleepytime_raw: !input sleepytime
+  snap_raw: !input visit_snapshot
+  snap_helper: '{{ snap_raw if snap_raw is string else (snap_raw | first | default(''''))
+    }}'
+  stepped_into_child: '{{ stepped_raw if stepped_raw is string else (stepped_raw |
+    first | default('''')) }}'
+  sleepytime: '{{ sleepytime_raw if sleepytime_raw is string else (sleepytime_raw
+    | first | default('''')) }}'
+  courtesy_timer: !input courtesy_timer
+  normal_g: !input normal_g
+  child_g: !input child_g
+  screen_switch: !input screen_switch
+  screen_always_on_switch: !input screen_always_on_switch
+  screen_entities: '{{ [screen_switch] + ([screen_always_on_switch] if screen_always_on_switch
+    else []) }}'
+  mute_switch: !input mute_switch
+  dnd_switch: !input dnd_switch
+  person_mute_list: !input person_mute_list
+  person_mute_key: !input person_mute_key
+  va_display: !input va_display
+  prompt_path: !input prompt_path
+  mute_on_entering_child: !input mute_on_entering_child
+  message_seconds: !input message_seconds
+  message_title: !input message_title
+  message_text: !input message_text
+triggers:
+- trigger: state
+  id: g_normal_on
+  entity_id: !input normal_g
+  from: 'off'
+  to: 'on'
+- trigger: state
+  id: g_child_on
+  entity_id: !input child_g
+  from: 'off'
+  to: 'on'
+- trigger: event
+  id: take_back
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: take_back
+- trigger: state
+  id: occ_off
+  entity_id: !input occupancy_helper
+  from: 'on'
+  to: 'off'
+- trigger: state
+  id: mark_on
+  entity_id: !input stepped_into_child
+  from: 'off'
+  to: 'on'
+- trigger: event
+  id: into_child
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: into_child
+- trigger: state
+  id: mark_off
+  entity_id: !input stepped_into_child
+  from: 'on'
+  to: 'off'
+- trigger: event
+  id: courtesy_call
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: courtesy_call
+- trigger: event
+  id: courtesy_cancelled
+  event_type: timer.cancelled
+  event_data:
+    entity_id: !input courtesy_timer
+- trigger: event
+  id: moved_in
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: moved_in
+- trigger: state
+  id: sleep_on
+  entity_id: !input sleepytime
+  from: 'off'
+  to: 'on'
+- trigger: state
+  id: sleep_off
+  entity_id: !input sleepytime
+  from: 'on'
+  to: 'off'
+conditions:
+- alias: Satellite Automations is on (manual mode = this hanger does nothing)
+  condition: state
+  entity_id: !input satellite_automations
+  state: 'on'
+actions:
+- alias: Is this satellite on the person-mute list right now (read at run time, not
+    queue time)
+  variables:
+    person_muted: '{{ person_mute_key | string | length > 0 and person_mute_key in
+      (states(person_mute_list).split('','') | map(''trim'') | reject(''eq'', '''')
+      | reject(''eq'', ''unknown'') | list) }}'
+- choose:
+  - alias: S1 WAKE ON A G IN AN EMPTY AREA
+    conditions:
+    - condition: trigger
+      id:
+      - g_normal_on
+      - g_child_on
+    sequence:
+    - if:
+      - alias: 'Occupancy helper off, or ANY G (child or normal) while stepped into
+          the child (rev 42, NS-210 R12: the same rule as the lighting hanger L1 /
+          R9, the satellite twin of Light First. The old carve-out "a normal G only"
+          is gone. After a child-G wake, a read back into the child (mark stays on,
+          or the Concierge sends into_child) puts it back to sleep by S4, as before.
+          Do Not Disturb off and not person-muted are still required to unmute; the
+          screen wakes either way)'
+        condition: or
+        conditions:
+        - condition: state
+          entity_id: !input occupancy_helper
+          state: 'off'
+        - condition: template
+          value_template: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+            ''on'') }}'
+        - alias: 'rev 42 v4 F3 (review): OR the pause is HELD (Visit snapshot h 1:
+            the walker is away). A G still wakes the satellite; the Concierge into_child
+            at the end of W puts it back to sleep by S4. Inert without the optional
+            Visit snapshot input'
+          condition: template
+          value_template: '{{ snap_helper | length > 0 and (states(snap_helper) |
+            from_json({})).get(''h'') == 1 }}'
+      then:
+      - alias: Wake the screen
+        action: switch.turn_on
+        target:
+          entity_id: '{{ screen_entities }}'
+      - if:
+        - alias: Do Not Disturb off
+          condition: state
+          entity_id: !input dnd_switch
+          state: 'off'
+        - alias: Not on the person-mute list
+          condition: template
+          value_template: '{{ not person_muted }}'
+        then:
+        - alias: Unmute
+          action: script.turn_on
+          target:
+            entity_id: !input mute_script
+          data:
+            variables:
+              satellite: !input satellite_entity
+              action: unmute
+              source: automation
+              requested_by: area satellite hanger S1
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S1 WAKE: {{ trigger.entity_id }} on; screen woken; unmuted'
+        else:
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S1 WAKE: {{ trigger.entity_id }} on; screen woken; kept muted
+              (Do Not Disturb {{ states(dnd_switch) }}, person-muted {{ person_muted
+              }})'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S1 ignored: {{ trigger.entity_id }} on; occupancy {{ states(occupancy_helper)
+            }}, stepped {{ states(stepped_into_child) }}, {{ ''child'' if trigger.id
+            == ''g_child_on'' else ''normal'' }} G'
+  - alias: 'S2 LIGHT FIRST TAKEN BACK PUTS IT BACK TO SLEEP (rev 43, Dion 2026-11-21:
+      the Concierge''s take_back event, was pass_through; the same conditions: occupancy
+      helper off, or P EMPTY on)'
+    conditions:
+    - condition: trigger
+      id: take_back
+    sequence:
+    - if:
+      - alias: Occupancy helper off, or stepped into the child
+        condition: or
+        conditions:
+        - condition: state
+          entity_id: !input occupancy_helper
+          state: 'off'
+        - condition: template
+          value_template: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+            ''on'') }}'
+      then:
+      - alias: Screen to sleep
+        action: switch.turn_off
+        target:
+          entity_id: '{{ screen_entities }}'
+      - alias: Mute
+        action: script.turn_on
+        target:
+          entity_id: !input mute_script
+        data:
+          variables:
+            satellite: !input satellite_entity
+            action: mute
+            source: automation
+            requested_by: area satellite hanger S2
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S2 TAKE-BACK (rev 43): the Concierge sent take_back; screen to sleep;
+            muted'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S2 ignored (rev 43): take_back; occupancy {{ states(occupancy_helper)
+            }}, stepped {{ states(stepped_into_child) }}'
+  - alias: S3 OCCUPANCY OFF
+    conditions:
+    - condition: trigger
+      id: occ_off
+    sequence:
+    - alias: Screen to sleep
+      action: switch.turn_off
+      target:
+        entity_id: '{{ screen_entities }}'
+    - alias: Mute
+      action: script.turn_on
+      target:
+        entity_id: !input mute_script
+      data:
+        variables:
+          satellite: !input satellite_entity
+          action: mute
+          source: automation
+          requested_by: area satellite hanger S3
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'S3 OCCUPANCY OFF: screen to sleep; muted'
+  - alias: S4 INTO THE CHILD
+    conditions:
+    - condition: trigger
+      id:
+      - mark_on
+      - into_child
+    sequence:
+    - alias: Screen to sleep
+      action: switch.turn_off
+      target:
+        entity_id: '{{ screen_entities }}'
+    - if:
+      - alias: Mute on entering the child is on
+        condition: template
+        value_template: '{{ mute_on_entering_child | bool(true) }}'
+      then:
+      - alias: Mute
+        action: script.turn_on
+        target:
+          entity_id: !input mute_script
+        data:
+          variables:
+            satellite: !input satellite_entity
+            action: mute
+            source: automation
+            requested_by: area satellite hanger S4
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S4 INTO THE CHILD ({{ ''mark turned on'' if trigger.id == ''mark_on''
+            else ''into_child event'' }}): screen to sleep; muted'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S4 INTO THE CHILD ({{ ''mark turned on'' if trigger.id == ''mark_on''
+            else ''into_child event'' }}): screen to sleep; mute left as it is (mute
+            on entering is off)'
+  - alias: S5 BACK FROM THE CHILD
+    conditions:
+    - condition: trigger
+      id: mark_off
+    sequence:
+    - if:
+      - alias: Occupancy helper on
+        condition: state
+        entity_id: !input occupancy_helper
+        state: 'on'
+      - alias: Sleepytime off
+        condition: template
+        value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) }}'
+      then:
+      - alias: Wake the screen
+        action: switch.turn_on
+        target:
+          entity_id: '{{ screen_entities }}'
+      - if:
+        - alias: Do Not Disturb off
+          condition: state
+          entity_id: !input dnd_switch
+          state: 'off'
+        - alias: Not on the person-mute list
+          condition: template
+          value_template: '{{ not person_muted }}'
+        then:
+        - alias: Unmute
+          action: script.turn_on
+          target:
+            entity_id: !input mute_script
+          data:
+            variables:
+              satellite: !input satellite_entity
+              action: unmute
+              source: automation
+              requested_by: area satellite hanger S5
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S5 BACK FROM THE CHILD: screen woken; unmuted'
+        else:
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S5 BACK FROM THE CHILD: screen woken; kept muted (Do Not Disturb
+              {{ states(dnd_switch) }}, person-muted {{ person_muted }})'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S5 ignored: mark turned off; occupancy {{ states(occupancy_helper)
+            }}, Sleepytime {{ states(sleepytime) }}'
+  - alias: S9 COURTESY CALL
+    conditions:
+    - condition: trigger
+      id: courtesy_call
+    sequence:
+    - alias: Wake the screen
+      action: switch.turn_on
+      target:
+        entity_id: '{{ screen_entities }}'
+    - alias: Unmute the mic for the call, overriding Do Not Disturb and the person-mute
+        list (neither is changed here)
+      action: script.turn_on
+      target:
+        entity_id: !input mute_script
+      data:
+        variables:
+          satellite: !input satellite_entity
+          action: unmute
+          source: override
+          requested_by: area satellite hanger S9
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'S9 COURTESY CALL: screen woken; mic unmuted for the call, overriding
+          Do Not Disturb (was {{ states(dnd_switch) }}) and the person-mute list (listed:
+          {{ person_muted }})'
+  - alias: S10 CALL ENDED
+    conditions:
+    - condition: trigger
+      id: courtesy_cancelled
+    sequence:
+    - alias: 'NS-227 (2026-11-24, Dion 07:28): the call has ended (answered or cancelled);
+        if the display still shows the call''s prompt page, it goes straight to its
+        home screen (the same home screen as S13). The mic handling below is unchanged
+        (D-SAT-118, Dion 07:29: A).'
+      variables:
+        ce_home: '{{ (state_attr(va_display, ''home_screen'') if va_display | string
+          | length > 0 else '''') or ''/view-assist/clock'' }}'
+        ce_on_prompt: '{{ va_display | string | length > 0 and state_attr(va_display,
+          ''current_path'') == prompt_path }}'
+    - if:
+      - condition: template
+        value_template: '{{ ce_on_prompt }}'
+      then:
+      - action: view_assist.navigate
+        continue_on_error: true
+        data:
+          device: '{{ va_display }}'
+          path: '{{ ce_home }}'
+          revert_timeout: 0
+    - if:
+      - alias: Occupancy helper still on
+        condition: state
+        entity_id: !input occupancy_helper
+        state: 'on'
+      then:
+      - if:
+        - alias: Do Not Disturb on, or this satellite is on the person-mute list
+          condition: or
+          conditions:
+          - condition: state
+            entity_id: !input dnd_switch
+            state: 'on'
+          - condition: template
+            value_template: '{{ person_muted }}'
+        then:
+        - alias: Mute again
+          action: script.turn_on
+          target:
+            entity_id: !input mute_script
+          data:
+            variables:
+              satellite: !input satellite_entity
+              action: mute
+              source: automation
+              requested_by: area satellite hanger S10
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S10 CALL ENDED: courtesy call timer cancelled; muted again (Do
+              Not Disturb {{ states(dnd_switch) }}, person-muted {{ person_muted }});
+              display {{ ''to '' ~ ce_home if ce_on_prompt else ''left as is'' }}'
+        else:
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S10 CALL ENDED: courtesy call timer cancelled; neither Do Not
+              Disturb nor a person mute applies, mic left as it is; display {{ ''to
+              '' ~ ce_home if ce_on_prompt else ''left as is'' }}'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S10 ignored: courtesy call timer cancelled but the occupancy helper
+            is {{ states(occupancy_helper) }}; display {{ ''to '' ~ ce_home if ce_on_prompt
+            else ''left as is'' }}'
+  - alias: S11 MOVED IN
+    conditions:
+    - condition: trigger
+      id: moved_in
+    sequence:
+    - if:
+      - alias: Sleepytime off
+        condition: template
+        value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) }}'
+      then:
+      - alias: Wake the screen
+        action: switch.turn_on
+        target:
+          entity_id: '{{ screen_entities }}'
+      - if:
+        - alias: Do Not Disturb off
+          condition: state
+          entity_id: !input dnd_switch
+          state: 'off'
+        then:
+        - alias: Unmute (the move-in already took this satellite off the person-mute
+            list)
+          action: script.turn_on
+          target:
+            entity_id: !input mute_script
+          data:
+            variables:
+              satellite: !input satellite_entity
+              action: unmute
+              source: automation
+              requested_by: area satellite hanger S11
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S11 MOVED IN: Sleepytime off; screen woken; unmuted'
+        else:
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S11 MOVED IN: Sleepytime off; screen woken; kept muted (Do Not
+              Disturb on)'
+      else:
+      - alias: Wake the screen to show the message
+        action: switch.turn_on
+        target:
+          entity_id: '{{ screen_entities }}'
+      - alias: Show the info view first (View Assist clears the title on every navigate)
+        action: view_assist.navigate
+        continue_on_error: true
+        data:
+          device: !input va_display
+          path: /view-assist/info
+          revert_timeout: !input message_seconds
+      - alias: Then write the title and message onto it
+        action: view_assist.set_state
+        continue_on_error: true
+        target:
+          entity_id: !input va_display
+        data:
+          title: !input message_title
+          message: !input message_text
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S11 MOVED IN: Sleepytime on; showing the Sleepytime message for
+            {{ message_seconds }} s; mic left as it is'
+      - alias: 'Screen stays awake on the night clock (2026-10-12: no "back to sleep"
+          while registered; View Assist returns from the info view after the message
+          time by itself)'
+        action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S11: screen left awake (registered, Sleepytime on: night clock
+            all night)'
+  - alias: S12 SLEEPYTIME ON (rev 35; the satellite stays a listening night clock)
+    conditions:
+    - condition: trigger
+      id: sleep_on
+    sequence:
+    - alias: Night clock face (NS-190; any path, registered or not; only from a clock
+        page)
+      if:
+      - condition: template
+        value_template: '{{ va_display | string | length > 0 and state_attr(va_display,
+          ''current_path'') in [''/view-assist/clock'', ''/view-assist/night_clock'']
+          }}'
+      then:
+      - action: view_assist.navigate
+        continue_on_error: true
+        data:
+          device: '{{ va_display }}'
+          path: /view-assist/night_clock
+          revert_timeout: 0
+    - if:
+      - alias: Occupancy helper on
+        condition: state
+        entity_id: !input occupancy_helper
+        state: 'on'
+      - alias: Not stepped into the child
+        condition: template
+        value_template: '{{ not (stepped_into_child | length > 0 and is_state(stepped_into_child,
+          ''on'')) }}'
+      then:
+      - alias: Night clock state (screen and Screen always on on; the face and its
+          brightness stay as the bedtime routine set them)
+        action: switch.turn_on
+        target:
+          entity_id: '{{ screen_entities }}'
+      - if:
+        - alias: Do Not Disturb off
+          condition: state
+          entity_id: !input dnd_switch
+          state: 'off'
+        - alias: Not on the person-mute list
+          condition: template
+          value_template: '{{ not person_muted }}'
+        then:
+        - alias: Unmute (Sleepytime keeps the satellite listening, D-SAT-013)
+          action: script.turn_on
+          target:
+            entity_id: !input mute_script
+          data:
+            variables:
+              satellite: !input satellite_entity
+              action: unmute
+              source: automation
+              requested_by: area satellite hanger S12
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S12 SLEEPYTIME ON: night clock (screen and Screen always on
+              on); unmuted'
+        else:
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'S12 SLEEPYTIME ON: night clock (screen and Screen always on
+              on); kept muted (Do Not Disturb {{ states(dnd_switch) }}, person-muted
+              {{ person_muted }})'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'S12 ignored: Sleepytime on; occupancy {{ states(occupancy_helper)
+            }}, stepped {{ states(stepped_into_child) if stepped_into_child else ''none''
+            }}'
+  - alias: S13 SLEEPYTIME OFF (NS-190; the display goes to the mode's clock face)
+    conditions:
+    - condition: trigger
+      id: sleep_off
+    sequence:
+    - variables:
+        home_path: '{{ (state_attr(va_display, ''home_screen'') if va_display | string
+          | length > 0 else '''') or ''/view-assist/clock'' }}'
+        on_clock: '{{ va_display | string | length > 0 and state_attr(va_display,
+          ''current_path'') in [''/view-assist/clock'', ''/view-assist/night_clock'']
+          }}'
+    - if:
+      - condition: template
+        value_template: '{{ on_clock and state_attr(va_display, ''current_path'')
+          != home_path }}'
+      then:
+      - action: view_assist.navigate
+        continue_on_error: true
+        data:
+          device: '{{ va_display }}'
+          path: '{{ home_path }}'
+          revert_timeout: 0
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'S13 SLEEPYTIME OFF: display {{ ''to '' ~ home_path if on_clock else
+          ''left as is (not on a clock page)'' }}'

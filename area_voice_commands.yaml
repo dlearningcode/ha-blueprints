@@ -1,16 +1,17 @@
 blueprint:
   name: Area Voice Commands
   description: 'The wake word plus a phrase from one of seven families, said to the area''s
-    satellite, sends one command event to the area''s Occupancy Engine: area_occupancy_command
+    satellite, sends one command event to the area''s Occupancy Concierge: area_occupancy_command
     with this area''s key, the kind, source local and via voice. 1 "I''m here" (im_here).
     2 "keep the lights on" or "off" (human; Lighting Automations off). 3 the child clear
     (child_clear; only where the area has a child). 4 Sleepytime off (a verb is required:
     "turn off | end | stop | cancel | disable Sleepytime") and 5 the bare word "Sleepytime"
     = Sleepytime on, both through the shared Sleepytime script (source local, via voice;
-    the engine announces the end). 6 resume auto lighting (resume_auto). 7 register or
+    the Concierge announces the end). 6 resume auto lighting (resume_auto). 7 register or
     check out this room (register, checkout; "this room" by default, plus any sentences
     you add for the area''s own name, said to its own satellite). Revision 48 (2026-12-03, NS-231): one event for every
-    kind with source and via. Exact sentences are matched before the conversation agent
+    kind with source and via. Revision 48.2 (2026-12-09, NS-251): wording only (the
+    Concierge). Exact sentences are matched before the conversation agent
     sees anything; commands said to any other satellite are ignored by this instance.
     Every phrase list is an input with a default. History: the commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -24,7 +25,7 @@ blueprint:
       input:
         area_key:
           name: Area key
-          description: The key the area's Occupancy Engine listens for (for example
+          description: The key the area's Occupancy Concierge listens for (for example
             bedroom).
           selector:
             text:
@@ -290,7 +291,7 @@ actions:
       - set_conversation_response: Okay, the {{ child_name }} is clear.
       else:
       - set_conversation_response: This room has no child area to clear.
-  - alias: '4 Sleepytime off (deliberate, a verb is required): only the shared Sleepytime script call; the engine announces the end (rev 48, D-PRN-317)'
+  - alias: '4 Sleepytime off (deliberate, a verb is required): only the shared Sleepytime script call; the Concierge announces the end (rev 48, D-PRN-317)'
     conditions:
     - condition: trigger
       id: sleepy_off
@@ -373,7 +374,7 @@ actions:
         via: voice
         requested_by: '{{ log_name }} heard: {{ heard }}'
     - set_conversation_response: Okay, the {{ area_title }} is registered.
-  - alias: '7b Check out this room (rev 48, D-PRN-312): the engine''s own checkout, Sleepytime left as it is'
+  - alias: '7b Check out this room (rev 48, D-PRN-312): the Concierge''s own checkout, Sleepytime left as it is'
     conditions:
     - condition: trigger
       id: checkout
@@ -392,5 +393,5 @@ actions:
     name: '{{ log_name }}'
     entity_id: '{{ occupancy_helper }}'
     message: 'Heard "{{ heard }}" on {{ satellite }}: {{ trigger.id }} sent to the
-      {{ area_key }} Occupancy Engine{{ '' (no child area: nothing sent)'' if trigger.id
+      {{ area_key }} Occupancy Concierge{{ '' (no child area: nothing sent)'' if trigger.id
       == ''child_clear'' and child_name | length == 0 else '''' }}.'

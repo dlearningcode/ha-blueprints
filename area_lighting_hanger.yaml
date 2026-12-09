@@ -1,0 +1,1885 @@
+blueprint:
+  name: Area Lighting Hanger
+  description: "The lighting side of the Area Occupancy Concierge for one area. It never decides occupancy: it reads the board the Concierge writes (the occupancy helper, In the child, the stepped-into-the-child mark, Sleepytime, the transition story, the Visit snapshot) and the Concierge's events (event type area_occupancy_concierge, matched on this area's key), and runs the area's light rules: L1 Light First, L2 take back, L3 to L8 follow occupancy and the child transition, L9 relight, L10 mode change, L11 resume auto lighting, L12 Sleepytime ended by a person, L13 and L14 light fallbacks. Light commands go through the area's lighting-by-mode script (the fallback light and the restore of a paused manual setting excepted) and write the area's Lighting last set helper; a hand change holds until checkout (no timer on a manual setting). Each rule is its own choose branch named by its rule id, with one logbook line per action.\n\nRevision 45.1 (2026-12-09, card NS-251): listens for area_occupancy_concierge (the Area Occupancy Concierge, formerly the Area Occupancy Engine); wording only; the house mode input has no default. History: the commits of dlearningcode/ha-blueprints."
+  domain: automation
+  author: Dion (built by Claude)
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    area_setup:
+      name: Area
+      icon: mdi:floor-plan
+      input:
+        area_key:
+          name: Area key
+          description: The key the Area Occupancy Concierge puts in the "area" field
+            of its events for this area (for example bedroom). Events for any
+            other area are ignored.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        log_name:
+          name: Log name
+          description: Name shown on every logbook line this hanger writes.
+          selector:
+            text:
+              multiline: false
+              multiple: false
+    board:
+      name: Board (helpers)
+      icon: mdi:clipboard-text
+      input:
+        lighting_automations:
+          name: Lighting Automations helper
+          description: This area's Lighting Automations helper. When it is off the
+            hanger runs only Light First (L1, with its child G restore H-b2) and L2's
+            take-back, the two pause paths (L5, L6) and L14; every other rule does
+            nothing (manual mode). Rev 44.
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        occupancy_helper:
+          name: Occupancy helper
+          description: Read only. Also the entity every logbook line from this hanger
+            is attached to.
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        stepped_into_child:
+          name: Stepped into child mark
+          description: 'Read only. Written by the Concierge. Rev 35: optional; leave
+            empty where the area has none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        in_child:
+          name: In the child helper (NS-210, rev42)
+          description: Read only. Optional; leave empty where the area has none. Rev
+            44 - no longer read by L3 (L3 does not light any more); kept so existing
+            instances load.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        visit_snapshot:
+          name: Visit snapshot helper (NS-210)
+          description: Read only. Optional; the same helper the Concierge writes. L6
+            reads the pause (m 1 manual, 0 automatic; l the lights that were on as
+            [index into Area lights, brightness, colour temperature or hue and saturation])
+            the Concierge leaves when the walker comes back, and restores a manual setting
+            exactly. Area lights must be the same lights, in the same order, as the
+            Concierge input Area lights for the pause.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        light_first_flag:
+          name: Light First flag
+          description: Written by this hanger (rev 44 - on in L1, including its child
+            G restore H-b2, and sometimes L8; off in L2 to L6 (L6 only while Lighting
+            Automations is on) and L8). L7 no longer touches it.
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        sleepytime:
+          name: Sleepytime (Lights out) helper
+          description: 'Read only. Rev 35: optional; leave empty where the area has
+            none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        switched_off_flag:
+          name: Switched off on the way out (NS-151, NS-207)
+          description: UNUSED since revision 45 (Concierge revision 44 keeps the manual
+            dark in its story helper and never sets this helper; L13 and L14 still
+            test it, which is inert while it stays off). Kept only so that an instance
+            that sets it still saves; the helper is retired by the orphan watch.
+          default: ''
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        transition_story:
+          name: Transition story helper
+          description: Read only. Compact JSON written by the Concierge; L3 reads its
+            "mv" key (epoch of the last move-in).
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+    sensors_and_lights:
+      name: Sensors and lights
+      icon: mdi:motion-sensor
+      input:
+        normal_g:
+          name: Normal G sensors
+          description: Gateway sensors of the area's normal transitions.
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        child_g:
+          name: Child G sensors
+          description: Gateway sensors of the area's child transitions. Leave empty
+            if there are none.
+          default: []
+          selector:
+            entity:
+              domain:
+              - binary_sensor
+              multiple: true
+              reorder: false
+        area_lights:
+          name: Area lights
+          description: Every light that counts for "all area lights off".
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: true
+              reorder: false
+        light_level_sensor:
+          name: Light level sensor (rev 35)
+          description: An illuminance sensor in the area. Empty = the area always
+            counts as dark. A reading taken before the area's lights last changed
+            doesn't count, and with no fresh reading the area counts as dark (the
+            sensor may report only on motion).
+          default: []
+          selector:
+            entity:
+              domain:
+              - sensor
+              multiple: false
+              reorder: false
+        dark_below:
+          name: Dark below (rev 35)
+          description: The area counts as dark while the fresh light level is below
+            this.
+          default: 25
+          selector:
+            number:
+              min: 0.0
+              max: 100000.0
+              step: 0.1
+              mode: box
+        lighting_script:
+          name: Lighting-by-mode script
+          description: Called with the variable light_action set to by_mode ("lighting
+            by mode") or off ("area lights off"). No automation acts on a light directly.
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+    mode_change:
+      name: Mode change and confirm-and-resend (rev 35)
+      icon: mdi:home-clock
+      collapsed: true
+      input:
+        house_mode:
+          name: House mode
+          description: L10 runs when it changes.
+          selector:
+            entity:
+              domain:
+              - input_select
+              multiple: false
+              reorder: false
+        mode_change_script:
+          name: Mode-change script
+          description: L10 calls it with light_action by_mode. Empty = the lighting
+            script.
+          default: []
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+        extra_mode_triggers:
+          name: Extra mode-change triggers
+          description: Triggers that also run L10 (for example a day mode helper turning
+            on). Each MUST carry id extra_mode.
+          default: []
+          selector:
+            trigger: {}
+        lighting_last_set:
+          name: Lighting last set helper
+          description: input_datetime (date and time). Written after every light command
+            this hanger sends. Empty = L10 does nothing.
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_datetime
+              multiple: false
+              reorder: false
+        report_margin_s:
+          name: Report margin (s)
+          description: A light change within this many seconds after Lighting last
+            set is the hanger's own command reporting back.
+          default: 10
+          selector:
+            number:
+              min: 0.0
+              max: 120.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        confirm_resend:
+          name: Confirm and resend light commands
+          description: The lighting script sends each light's on and off through retry.actions
+            with the expected state (the Retry integration).
+          default: false
+          selector:
+            boolean: {}
+        resend_attempts:
+          name: Attempts
+          default: 7
+          selector:
+            number:
+              min: 1.0
+              max: 20.0
+              step: 1.0
+              mode: box
+        resend_first_wait_s:
+          name: Wait between attempts, first (s, doubling)
+          default: 1
+          selector:
+            number:
+              min: 0.1
+              max: 60.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+        resend_check_wait_s:
+          name: Check wait (s)
+          default: 0.2
+          selector:
+            number:
+              min: 0.1
+              max: 60.0
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+    tuning:
+      name: Tuning
+      icon: mdi:tune
+      collapsed: true
+      input:
+        move_in_window:
+          name: Move-in window
+          description: L3 steps aside (L8 lights the area instead) when the transition
+            story's last move-in is less than this many seconds old.
+          default: 10
+          selector:
+            number:
+              min: 1.0
+              max: 120.0
+              unit_of_measurement: seconds
+              mode: box
+              step: 1.0
+    fallback:
+      name: Light fallback (NS-219)
+      icon: mdi:lightbulb-alert
+      collapsed: true
+      input:
+        fallback_light:
+          name: Fallback light
+          description: A light in this area used when the mode's light cannot come
+            on (it is unavailable). Needs the Fallback active helper too. Empty =
+            no fallback and the hanger behaves exactly as before rev 43 (the three
+            fallback triggers are disabled).
+          default: []
+          selector:
+            entity:
+              domain:
+              - light
+              multiple: false
+              reorder: false
+        fallback_brightness_pct:
+          name: Fallback brightness (%)
+          default: 11
+          selector:
+            number:
+              min: 1.0
+              max: 100.0
+              step: 1.0
+              unit_of_measurement: '%'
+              mode: box
+        fallback_color_temp_k:
+          name: Fallback colour temperature (K)
+          description: 0 = brightness only (for a light with no colour temperature).
+          default: 0
+          selector:
+            number:
+              min: 0.0
+              max: 9000.0
+              step: 50.0
+              unit_of_measurement: K
+              mode: box
+        fallback_quick_s:
+          name: Fallback quick check (s)
+          description: Seconds after a lighting command at which the hanger checks
+            an area light that was ALREADY unavailable when the command went out (Q4
+            case 1, at once). Long enough for the lighting script's commands to report.
+          default: 2
+          selector:
+            number:
+              min: 1.0
+              max: 30.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        fallback_window_s:
+          name: Fallback check window (s)
+          description: Seconds after a lighting command at which the hanger checks
+            for an area light that went unavailable since (Q4 case 2). A drop later
+            in the visit gets no fallback.
+          default: 10
+          selector:
+            number:
+              min: 2.0
+              max: 120.0
+              step: 1.0
+              unit_of_measurement: s
+              mode: box
+        fallback_active_helper:
+          name: Fallback active helper
+          description: 'input_boolean, on while the fallback light stands in (it survives
+            a restart). REQUIRED for a fallback: with it empty there is no fallback.
+            Every Lighting last set write except the fallback''s own turns it off;
+            L13 acts only while it is off; L14 hands back while it is on.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+mode: queued
+max: 50
+max_exceeded: warning
+variables:
+  area_key: !input area_key
+  log_name: !input log_name
+  move_in_window: !input move_in_window
+  lighting_automations: !input lighting_automations
+  occupancy_helper: !input occupancy_helper
+  stepped_raw: !input stepped_into_child
+  in_child_raw: !input in_child
+  snap_raw: !input visit_snapshot
+  light_first_flag: !input light_first_flag
+  sleepytime_raw: !input sleepytime
+  transition_story: !input transition_story
+  switched_off_flag: !input switched_off_flag
+  normal_g: !input normal_g
+  child_g: !input child_g
+  area_lights: !input area_lights
+  light_level_raw: !input light_level_sensor
+  dark_below: !input dark_below
+  lighting_script: !input lighting_script
+  house_mode: !input house_mode
+  mode_change_raw: !input mode_change_script
+  last_set_raw: !input lighting_last_set
+  report_margin_s: !input report_margin_s
+  confirm_resend: !input confirm_resend
+  resend_attempts: !input resend_attempts
+  resend_first_wait_s: !input resend_first_wait_s
+  resend_check_wait_s: !input resend_check_wait_s
+  stepped_into_child: '{{ stepped_raw if stepped_raw is string else (stepped_raw |
+    first | default('''')) }}'
+  sleepytime: '{{ sleepytime_raw if sleepytime_raw is string else (sleepytime_raw
+    | first | default('''')) }}'
+  in_child_helper: '{{ in_child_raw if in_child_raw is string else (in_child_raw |
+    first | default('''')) }}'
+  snap_helper: '{{ snap_raw if snap_raw is string else (snap_raw | first | default(''''))
+    }}'
+  light_level_sensor: '{{ light_level_raw if light_level_raw is string else (light_level_raw
+    | first | default('''')) }}'
+  mode_change_script: '{{ mode_change_raw if mode_change_raw is string else (mode_change_raw
+    | first | default('''')) }}'
+  lighting_last_set: '{{ last_set_raw if last_set_raw is string else (last_set_raw
+    | first | default('''')) }}'
+  resend:
+    confirm: '{{ confirm_resend }}'
+    attempts: '{{ resend_attempts | int(7) }}'
+    first_wait_s: '{{ resend_first_wait_s | float(1) }}'
+    check_wait_s: '{{ resend_check_wait_s | float(0.2) }}'
+  fallback_raw: !input fallback_light
+  fallback_light: '{{ fallback_raw if fallback_raw is string else (fallback_raw |
+    first | default('''')) }}'
+  fallback_brightness_pct: !input fallback_brightness_pct
+  fallback_color_temp_k: !input fallback_color_temp_k
+  fb_active_raw: !input fallback_active_helper
+  fallback_active_helper: '{{ fb_active_raw if fb_active_raw is string else (fb_active_raw
+    | first | default('''')) }}'
+trigger_variables:
+  fb_light_tv: !input fallback_light
+  fb_helper_tv: !input fallback_active_helper
+triggers:
+- trigger: state
+  id: g_normal_on
+  entity_id: !input normal_g
+  from: 'off'
+  to: 'on'
+- trigger: state
+  id: g_child_on
+  entity_id: !input child_g
+  from: 'off'
+  to: 'on'
+- trigger: event
+  id: take_back
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: take_back
+- trigger: event
+  id: child_return
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: child_g
+    side: child
+- trigger: event
+  id: child_g_p
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: child_g
+    side: p
+- trigger: state
+  id: occ_on
+  entity_id: !input occupancy_helper
+  from: 'off'
+  to: 'on'
+- trigger: state
+  id: occ_off
+  entity_id: !input occupancy_helper
+  from: 'on'
+  to: 'off'
+- trigger: state
+  id: mark_on
+  entity_id: !input stepped_into_child
+  from: 'off'
+  to: 'on'
+- trigger: event
+  id: into_child
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: into_child
+- trigger: state
+  id: mark_off
+  entity_id: !input stepped_into_child
+  from: 'on'
+  to: 'off'
+- trigger: event
+  id: moved_in
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: moved_in
+- trigger: event
+  id: relight
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: relight
+- trigger: event
+  id: resume
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: resume
+- trigger: state
+  id: resume_helper
+  entity_id: !input lighting_automations
+  from: 'off'
+  to: 'on'
+- trigger: event
+  id: resume_event
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: resume_auto_lighting
+- trigger: event
+  id: person_ended_sleepytime
+  event_type: area_occupancy_concierge
+  event_data:
+    area: !input area_key
+    kind: sleepytime_ended_by_person
+- trigger: state
+  id: mode_change
+  entity_id: !input house_mode
+  not_from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+- triggers: !input extra_mode_triggers
+- trigger: state
+  id: fallback_quick
+  enabled: '{{ fb_light_tv | length > 0 and fb_helper_tv | length > 0 }}'
+  entity_id: !input lighting_last_set
+  for:
+    seconds: !input fallback_quick_s
+- trigger: state
+  id: fallback_window
+  enabled: '{{ fb_light_tv | length > 0 and fb_helper_tv | length > 0 }}'
+  entity_id: !input lighting_last_set
+  for:
+    seconds: !input fallback_window_s
+- trigger: state
+  id: light_back
+  enabled: '{{ fb_light_tv | length > 0 and fb_helper_tv | length > 0 }}'
+  entity_id: !input area_lights
+  from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+conditions:
+- alias: 'Lighting Automations is on, except (rev 44, NS-224 H-a) Light First: the
+    G turn-ons g_normal_on and g_child_on, the Concierge''s child_g events (rev 45: child_return
+    and child_g_p), the take_back event (rev 45, was pass_through: L2 takes back a
+    Light First that L1 made) and the into_child event (L5 darkens the area again
+    on the doorway-and-back, NS-215 outcome 3) run whether Lighting Automations is
+    on or off; and the two pause paths (NS-210, D-PRN-238): the mark going on (L5
+    darkens) and off (L6 restores the manual setting); and (NS-219) L14, a returning
+    light, so it can clear the Fallback active helper while Lighting Automations is
+    off. Every other rule obeys Lighting Automations as before'
+  condition: or
+  conditions:
+  - condition: state
+    entity_id: !input lighting_automations
+    state: 'on'
+  - condition: trigger
+    id:
+    - mark_on
+    - mark_off
+    - resume
+    - light_back
+    - g_normal_on
+    - g_child_on
+    - take_back
+    - child_return
+    - child_g_p
+    - into_child
+actions:
+- alias: Read the transition story now (at run time, not queue time)
+  variables:
+    story: '{% set s = states(transition_story) | from_json(default={}) %}{{ s if
+      s is mapping else {} }}'
+    l1_press_off: '{%- set z = namespace(p=(story.get(''pp'', 0) | float(0)) > 0)
+      -%}{%- for k, s in story.items() if k in [''1'', ''2'', ''3'', ''4''] and s[0]
+      == ''r'' and ((s[6] | int(0)) // 64) % 2 == 1 -%}{%- set z.p = true -%}{%- endfor
+      -%}{{ trigger.id == ''g_normal_on'' and ((stepped_into_child | length > 0 and
+      is_state(stepped_into_child, ''on'')) or (snap_helper | length > 0 and (states(snap_helper)
+      | from_json({})).get(''h'') == 1)) and z.p }}'
+    move_in_recent: '{% set s = states(transition_story) | from_json(default={}) %}{%
+      set mv = (s.get(''mv'', 0) | int(0)) if s is mapping else 0 %}{{ mv > 0 and
+      (as_timestamp(now()) - mv) < (move_in_window | int(10)) }}'
+    lf_on_at_run: '{{ is_state(light_first_flag, ''on'') }}'
+    is_dark: '{% if light_level_sensor | length == 0 or states[light_level_sensor]
+      is none %}{{ true }}{% else %}{% set s = states[light_level_sensor] %}{% set
+      lc = expand(area_lights) | map(attribute=''last_changed'') | map(''as_timestamp'',
+      0) | max | default(0) %}{% set fresh = as_timestamp(s.last_reported, 0) > lc
+      %}{{ (not fresh) or (s.state | float(-1) < 0) or (s.state | float(0) < dark_below
+      | float(25)) }}{% endif %}'
+    lights_as_set: '{% if lighting_last_set | length == 0 %}{{ false }}{% else %}{%
+      set ls = as_timestamp(states(lighting_last_set), 0) %}{{ ls > 0 and expand(area_lights)
+      | map(attribute=''last_changed'') | map(''as_timestamp'', 0) | select(''gt'',
+      ls + (report_margin_s | float(10))) | list | count == 0 }}{% endif %}'
+    lf_lit_then_off: '{% set f = states[light_first_flag] %}{% if f is none or f.state
+      != ''on'' %}{{ false }}{% else %}{{ expand(area_lights) | selectattr(''last_changed'',
+      ''gt'', f.last_changed) | list | count > 0 }}{% endif %}'
+    la_off_after_mark: '{% set la = states[lighting_automations] %}{% set mk = states[stepped_into_child]
+      if stepped_into_child | length > 0 else none %}{{ la is not none and mk is not
+      none and la.state == ''off'' and la.last_changed > mk.last_changed }}'
+- choose:
+  - alias: 'L1 LIGHT FIRST (rev 44, NS-215 H-b2; rev 45, Part 3.5: only for a story
+      that starts on the CHILD side, the Concierge''s child_g event side child): AT A
+      CHILD G with a pause in the Visit snapshot (p 1) and the mark on or the pause
+      held (h 1) and Sleepytime off, and the pause is a manual setting (m 1) or lists
+      lights, and Lighting Automations was not switched off after the mark went on
+      (F4), the paused setting comes back at once INSTEAD of lighting by mode (no
+      dark test, no all-off test: the pause darkened the area on purpose)'
+    conditions:
+    - condition: trigger
+      id: child_return
+    - alias: the Visit snapshot holds a pause (p 1), the mark is on or the pause is
+        held (h 1), Sleepytime is off
+      condition: template
+      value_template: '{% set sn = (states(snap_helper) | from_json({})) if snap_helper
+        | length > 0 else {} %}{{ sn is mapping and sn.get(''p'') == 1 and ((stepped_into_child
+        | length > 0 and is_state(stepped_into_child, ''on'')) or sn.get(''h'') ==
+        1) and (sn.get(''m'') == 1 or (sn.get(''l'') or []) | count > 0) and not la_off_after_mark
+        and not (sleepytime | length > 0 and is_state(sleepytime, ''on'')) }}'
+    sequence:
+    - alias: 'H-b2 (a): read the paused setting'
+      variables:
+        pa_sn: '{% set o = states(snap_helper) | from_json({}) %}{{ o if o is mapping
+          else {} }}'
+    - alias: 'H-b2 (b): manual (m 1 and its lights) or by mode (m 0)'
+      variables:
+        pa_manual: '{{ pa_sn.get(''m'') == 1 and pa_sn.get(''l'') is not none }}'
+        pa_rows: '{{ pa_sn.get(''l'', []) if pa_manual else [] }}'
+    - alias: Light First flag on
+      action: input_boolean.turn_on
+      target:
+        entity_id: !input light_first_flag
+    - if:
+      - condition: template
+        value_template: '{{ pa_manual }}'
+      then:
+      - alias: 'H-b2 (c): the lights that Light First (or anything else) lit that
+          were not in the paused setting stay off'
+        variables:
+          pa_keep: '{% set ns = namespace(k=[]) %}{% for r in pa_rows %}{% if r |
+            count > 0 %}{% set ns.k = ns.k + [r[0] | int(-1)] %}{% endif %}{% endfor
+            %}{{ ns.k }}'
+      - alias: 'H-b2 (d): the lights outside the paused setting'
+        variables:
+          pa_extra: '{% set ns = namespace(l=[]) %}{% for i in range(area_lights |
+            count) %}{% if i not in pa_keep %}{% set ns.l = ns.l + [area_lights[i]]
+            %}{% endif %}{% endfor %}{{ ns.l }}'
+      - if:
+        - condition: template
+          value_template: '{{ pa_extra | count > 0 }}'
+        then:
+        - action: light.turn_off
+          continue_on_error: true
+          target:
+            entity_id: '{{ pa_extra }}'
+      - repeat:
+          for_each: '{{ pa_rows }}'
+          sequence:
+          - if:
+            - condition: template
+              value_template: '{{ repeat.item | count > 0 and repeat.item[0] | int(-1)
+                >= 0 and repeat.item[0] | int(-1) < area_lights | count }}'
+            then:
+            - choose:
+              - alias: Colour temperature
+                conditions:
+                - condition: template
+                  value_template: '{{ repeat.item | count == 3 }}'
+                sequence:
+                - action: light.turn_on
+                  continue_on_error: true
+                  target:
+                    entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+                  data:
+                    brightness: '{{ repeat.item[1] | int(255) }}'
+                    color_temp_kelvin: '{{ repeat.item[2] | int(2700) }}'
+              - alias: Hue and saturation
+                conditions:
+                - condition: template
+                  value_template: '{{ repeat.item | count == 4 }}'
+                sequence:
+                - action: light.turn_on
+                  continue_on_error: true
+                  target:
+                    entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+                  data:
+                    brightness: '{{ repeat.item[1] | int(255) }}'
+                    hs_color: '{{ [repeat.item[2] | float(0), repeat.item[3] | float(0)]
+                      }}'
+              - alias: Brightness only
+                conditions:
+                - condition: template
+                  value_template: '{{ repeat.item | count == 2 }}'
+                sequence:
+                - action: light.turn_on
+                  continue_on_error: true
+                  target:
+                    entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+                  data:
+                    brightness: '{{ repeat.item[1] | int(255) }}'
+              default:
+              - action: light.turn_on
+                continue_on_error: true
+                target:
+                  entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+      else:
+      - alias: Lighting by mode (the paused setting was automatic, m 0)
+        action: script.turn_on
+        target:
+          entity_id: !input lighting_script
+        data:
+          variables:
+            light_action: by_mode
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+        if:
+        - condition: template
+          value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+            ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+    - alias: 'H-b2 (e), E-e: the pause is spent: p, m and l are cleared (c, s and
+        h stay for the Concierge); the Concierge''s read and L6 find no pause and send no
+        second light command'
+      action: input_text.set_value
+      target:
+        entity_id: '{{ snap_helper }}'
+      data:
+        value: '{% set sn = states(snap_helper) | from_json({}) %}{% set d = dict(sn.items()
+          | rejectattr(''0'', ''in'', [''p'', ''m'', ''l'']) | list) if sn is mapping
+          else {} %}{{ (d | to_json) if d | count > 0 else '''' }}'
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'L1 LIGHT FIRST (rev 44, NS-215): paused setting restored at the
+          child G ({{ ''manual'' if pa_manual else ''by mode'' }}): the Concierge read
+          the child side at the child G (rev 45); Lighting Automations {{ states(lighting_automations)
+          }}, {{ pa_rows | count }} light(s) back on from the pause {{ pa_sn | to_json
+          }}; flag on; pause cleared (Lighting last set {{ ''untouched, so it is still
+          manual'' if pa_manual else ''written'' }})'
+  - alias: L1 LIGHT FIRST
+    conditions:
+    - condition: trigger
+      id:
+      - g_normal_on
+      - g_child_on
+      - child_g_p
+    sequence:
+    - if:
+      - alias: 'rev 45 (NS-226, Part 3.5): at a CHILD G while P EMPTY is on and the
+          Visit snapshot holds a restorable pause (m 1 or lights listed), L1 waits
+          for the Concierge''s child_g event: child side, H-b2 restores the held setting;
+          P side, L1 runs on child_g_p'
+        condition: template
+        value_template: '{% set sn = (states(snap_helper) | from_json({})) if snap_helper
+          | length > 0 else {} %}{{ not (trigger.id == ''g_child_on'' and stepped_into_child
+          | length > 0 and is_state(stepped_into_child, ''on'') and sn is mapping
+          and sn.get(''p'') == 1 and (sn.get(''m'') == 1 or (sn.get(''l'') or [])
+          | count > 0)) }}'
+      - alias: Sleepytime off
+        condition: template
+        value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) }}'
+      - alias: Dark
+        condition: template
+        value_template: '{{ is_dark }}'
+      - alias: 'All area lights off (NS-219: with a Fallback light set, an unavailable
+          or unknown light counts as off; without one, every area light must read
+          off, as before)'
+        condition: template
+        value_template: '{{ (area_lights | map(''states'') | select(''eq'', ''on'')
+          | list | count == 0) if fallback_light | length > 0 else (area_lights |
+          map(''states'') | reject(''eq'', ''off'') | list | count == 0) }}'
+      - alias: 'rev 42 v10 (R-093): L1 HELD OFF (while stepped into the child, or
+          while the pause is held: the same states in which L1 lights) when the open
+          story already carries an outer OFF press (the story''s op key as the Concierge
+          writes it, bit 2, before the story is read): the same rule as the manual
+          dark above, applied from the press instead of from the read (the manual-dark
+          rule NS-207 it once mirrored is gone, rev 44). ONLY at a G of a NORMAL transition
+          (g_normal_on): each transition tells its own story, so a CHILD G is never
+          held off by an outer press (Dion 17:03). After the read the next G starts
+          a new story (op 0) and Light First applies; the manual-dark flag is not
+          set while the mark is on or the pause is held. An outer ON press clears
+          it as today (the Concierge rewrites op)'
+        condition: template
+        value_template: '{{ not l1_press_off }}'
+      - alias: 'Occupancy helper off, or ANY G (child or normal) while stepped into
+          the child (rev 42 v2, NS-210 R9: the same rule at every transition; P0.1
+          someone awake is the default, so light first. The old carve-out "a normal
+          G only" is gone; a child-G Light First is the real return path and the Concierge
+          read that follows decides: a return clears the mark and L6 restores a paused
+          manual setting, beyond keeps the mark and the Concierge''s into_child darkens
+          it again by L5)'
+        condition: or
+        conditions:
+        - condition: state
+          entity_id: !input occupancy_helper
+          state: 'off'
+        - condition: template
+          value_template: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+            ''on'') and not lf_on_at_run and not la_off_after_mark }}'
+        - alias: 'rev 42 v4 F3 (review): OR the pause is HELD (Visit snapshot h 1:
+            the walker is away, the lights were darkened on purpose). A G in the held
+            area still lights first; the held manual setting is untouched and L6 restores
+            it exactly at the real return. Inert without the optional Visit snapshot
+            input'
+          condition: template
+          value_template: '{{ snap_helper | length > 0 and (states(snap_helper) |
+            from_json({})).get(''h'') == 1 and not lf_on_at_run and not la_off_after_mark
+            }}'
+      then:
+      - alias: Light First flag on
+        action: input_boolean.turn_on
+        target:
+          entity_id: !input light_first_flag
+      - alias: Lighting by mode
+        action: script.turn_on
+        target:
+          entity_id: !input lighting_script
+        data:
+          variables:
+            light_action: by_mode
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+        if:
+        - condition: template
+          value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+            ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L1 LIGHT FIRST (rev 45): {{ trigger.entity_id if trigger.entity_id
+            is defined else ''the Concierge (child_g, P side)'' }} ({{ ''child'' if trigger.id
+            in [''g_child_on'', ''child_g_p''] else ''normal'' }} G) on; occupancy
+            {{ states(occupancy_helper) }}, stepped {{ states(stepped_into_child)
+            }}, Lighting Automations {{ states(lighting_automations) }}; flag on;
+            lighting by mode'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: '{{ ''L1 held off (rev 44): outer OFF press in this story'' if
+            l1_press_off else ''L1 ignored (rev 45)'' }}: {{ trigger.entity_id if
+            trigger.entity_id is defined else ''the Concierge (child_g, P side)'' }}
+            ({{ ''child'' if trigger.id in [''g_child_on'', ''child_g_p''] else ''normal''
+            }} G) on; occupancy {{ states(occupancy_helper) }}, stepped {{ states(stepped_into_child)
+            }}, Lighting Automations {{ states(lighting_automations) }}, Sleepytime
+            {{ states(sleepytime) }}, dark {{ is_dark }} (light level {{ states(light_level_sensor)
+            if light_level_sensor else ''none'' }}), area lights {{ area_lights |
+            map(''states'') | list }}'
+  - alias: 'L2 LIGHT FIRST TAKES IT BACK (rev 45: the Concierge''s take_back event, sent
+      when P decides at quiet, Part 3.3 e, and for a peek during the pause, 3.5)'
+    conditions:
+    - condition: trigger
+      id: take_back
+    sequence:
+    - if:
+      - alias: Light First flag on
+        condition: state
+        entity_id: !input light_first_flag
+        state: 'on'
+      - alias: 'rev 44 (F6): Lighting Automations is on, or it was switched off BEFORE
+          the Light First flag went on (L1 runs with it off); switched off after,
+          it is manual mode and the light is not taken back'
+        condition: template
+        value_template: '{{ is_state(lighting_automations, ''on'') or (states[lighting_automations]
+          is not none and states[light_first_flag] is not none and states[lighting_automations].last_changed
+          < states[light_first_flag].last_changed) }}'
+      - alias: Occupancy helper off, or stepped into the child
+        condition: or
+        conditions:
+        - condition: state
+          entity_id: !input occupancy_helper
+          state: 'off'
+        - condition: template
+          value_template: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+            ''on'') }}'
+        - alias: 'rev 42 v6 V3: OR the pause is HELD (Visit snapshot h 1): a peek
+            (a story that ended with nobody seen) takes its Light First back; the
+            held pause stays held. Inert without the optional Visit snapshot input'
+          condition: template
+          value_template: '{{ snap_helper | length > 0 and (states(snap_helper) |
+            from_json({})).get(''h'') == 1 }}'
+      then:
+      - alias: Area lights off
+        action: script.turn_on
+        target:
+          entity_id: !input lighting_script
+        data:
+          variables:
+            light_action: 'off'
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+        if:
+        - condition: template
+          value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+            ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+      - alias: Light First flag off
+        action: input_boolean.turn_off
+        target:
+          entity_id: !input light_first_flag
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L2 LIGHT FIRST TAKES IT BACK (rev 45): take_back; occupancy {{
+            states(occupancy_helper) }}, stepped {{ states(stepped_into_child) }};
+            area lights off; flag off'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L2 ignored (rev 45): take_back; flag {{ states(light_first_flag)
+            }}, occupancy {{ states(occupancy_helper) }}, stepped {{ states(stepped_into_child)
+            }}'
+  - alias: L3 OCCUPANCY ON
+    conditions:
+    - condition: trigger
+      id: occ_on
+    sequence:
+    - if:
+      - alias: A move-in (the Concierge tagged it in the story), so L8 does the lighting
+        condition: template
+        value_template: '{{ move_in_recent }}'
+      then:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L3 stepped aside: the occupancy helper turned on for a move-in
+            (story mv {{ story.get(''mv'', 0) }}); L8 lights it, so the lights get
+            one command'
+      - stop: L3 stepped aside for a move-in (L8)
+    - alias: Light First flag off
+      action: input_boolean.turn_off
+      target:
+        entity_id: !input light_first_flag
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'L3 OCCUPANCY ON (rev 44, NS-224 H-c): flag off; no relight here
+          (every registration follows a story whose G already ran Light First; a failed
+          light is the fallback''s, NS-219); Sleepytime {{ states(sleepytime) }},
+          area lights {{ area_lights | map(''states'') | list }}'
+  - alias: L4 OCCUPANCY OFF
+    conditions:
+    - condition: trigger
+      id: occ_off
+    sequence:
+    - alias: Area lights off
+      action: script.turn_on
+      target:
+        entity_id: !input lighting_script
+      data:
+        variables:
+          light_action: 'off'
+          resend: '{{ resend }}'
+    - alias: Lighting last set (rev 35)
+      if:
+      - condition: template
+        value_template: '{{ lighting_last_set | length > 0 }}'
+      then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: '{{ lighting_last_set }}'
+        data:
+          timestamp: '{{ now().timestamp() }}'
+    - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+      if:
+      - condition: template
+        value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+          ''on'') }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: '{{ fallback_active_helper }}'
+    - alias: Light First flag off
+      action: input_boolean.turn_off
+      target:
+        entity_id: !input light_first_flag
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'L4 OCCUPANCY OFF: area lights off; flag off'
+  - alias: L5 INTO THE CHILD
+    conditions:
+    - condition: trigger
+      id:
+      - mark_on
+      - into_child
+    sequence:
+    - alias: Area lights off
+      action: script.turn_on
+      target:
+        entity_id: !input lighting_script
+      data:
+        variables:
+          light_action: 'off'
+          resend: '{{ resend }}'
+    - alias: Lighting last set (rev 35)
+      if:
+      - condition: template
+        value_template: '{{ lighting_last_set | length > 0 }}'
+      then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: '{{ lighting_last_set }}'
+        data:
+          timestamp: '{{ now().timestamp() }}'
+    - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+      if:
+      - condition: template
+        value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+          ''on'') }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: '{{ fallback_active_helper }}'
+    - alias: Light First flag off
+      action: input_boolean.turn_off
+      target:
+        entity_id: !input light_first_flag
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'L5 INTO THE CHILD ({{ ''mark turned on'' if trigger.id == ''mark_on''
+          else ''into_child event'' }}): area lights off; flag off'
+  - alias: L6 BACK FROM THE CHILD
+    conditions:
+    - condition: trigger
+      id:
+      - mark_off
+      - resume
+    sequence:
+    - if:
+      - alias: Occupancy helper on
+        condition: state
+        entity_id: !input occupancy_helper
+        state: 'on'
+      then:
+      - alias: Light First flag off (only while Lighting Automations is on)
+        if:
+        - condition: state
+          entity_id: !input lighting_automations
+          state: 'on'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: !input light_first_flag
+      - alias: 'NS-210 L6 (a): read the pause the Concierge left in the Visit snapshot'
+        variables:
+          pa_sn: '{% if snap_helper | length > 0 %}{% set o = states(snap_helper)
+            | from_json({}) %}{{ o if o is mapping else {} }}{% else %}{{ {} }}{%
+            endif %}'
+          pa_manual: '{{ pa_sn.get(''m'') == 1 and pa_sn.get(''l'') is not none }}'
+          pa_rows: '{{ pa_sn.get(''l'', []) if pa_manual else [] }}'
+          pa_hold: '{{ pa_sn.get(''h'') == 1 and trigger.id == ''mark_off'' }}'
+      - if:
+        - alias: 'NS-210: a MANUAL setting was paused and Sleepytime is off'
+          condition: template
+          value_template: '{{ pa_manual and not pa_hold and not (sleepytime | length
+            > 0 and is_state(sleepytime, ''on'')) }}'
+        then:
+        - alias: 'rev 42 v2 (NS-210 R9): the paused setting comes back EXACTLY: a
+            light Light First lit at the child G that was not in the paused setting
+            goes off first (the exact lights below replace the by-mode levels). With
+            no Light First every such light is already off, so nothing changes.'
+          variables:
+            pa_keep: '{% set ns = namespace(k=[]) %}{% for r in pa_rows %}{% if r
+              | count > 0 %}{% set ns.k = ns.k + [r[0] | int(-1)] %}{% endif %}{%
+              endfor %}{{ ns.k }}'
+            pa_extra: '{% set ns = namespace(l=[]) %}{% for i in range(area_lights
+              | count) %}{% if i not in pa_keep %}{% set ns.l = ns.l + [area_lights[i]]
+              %}{% endif %}{% endfor %}{{ ns.l }}'
+        - if:
+          - condition: template
+            value_template: '{{ pa_extra | count > 0 }}'
+          then:
+          - action: light.turn_off
+            continue_on_error: true
+            target:
+              entity_id: '{{ pa_extra }}'
+        - repeat:
+            for_each: '{{ pa_rows }}'
+            sequence:
+            - if:
+              - condition: template
+                value_template: '{{ repeat.item | count > 0 and repeat.item[0] | int(-1)
+                  >= 0 and repeat.item[0] | int(-1) < area_lights | count }}'
+              then:
+              - choose:
+                - alias: Colour temperature
+                  conditions:
+                  - condition: template
+                    value_template: '{{ repeat.item | count == 3 }}'
+                  sequence:
+                  - action: light.turn_on
+                    continue_on_error: true
+                    target:
+                      entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+                    data:
+                      brightness: '{{ repeat.item[1] | int(255) }}'
+                      color_temp_kelvin: '{{ repeat.item[2] | int(2700) }}'
+                - alias: Hue and saturation
+                  conditions:
+                  - condition: template
+                    value_template: '{{ repeat.item | count == 4 }}'
+                  sequence:
+                  - action: light.turn_on
+                    continue_on_error: true
+                    target:
+                      entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+                    data:
+                      brightness: '{{ repeat.item[1] | int(255) }}'
+                      hs_color: '{{ [repeat.item[2] | float(0), repeat.item[3] | float(0)]
+                        }}'
+                - alias: Brightness only
+                  conditions:
+                  - condition: template
+                    value_template: '{{ repeat.item | count == 2 }}'
+                  sequence:
+                  - action: light.turn_on
+                    continue_on_error: true
+                    target:
+                      entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+                    data:
+                      brightness: '{{ repeat.item[1] | int(255) }}'
+                default:
+                - action: light.turn_on
+                  continue_on_error: true
+                  target:
+                    entity_id: '{{ area_lights[repeat.item[0] | int(0)] }}'
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'L6 BACK FROM THE CHILD (NS-210): flag off; MANUAL setting restored
+              exactly as it was ({{ pa_rows | count }} light(s) back on from the pause
+              {{ pa_sn | to_json }}); Lighting last set untouched, so it is still
+              manual'
+        else:
+        - if:
+          - alias: 'NS-210 Q3: not while the pause is held (the child hold limit ran
+              out and somebody answered the courtesy call: the lights stay dark until
+              the real return)'
+            condition: template
+            value_template: '{{ not pa_hold }}'
+          - alias: 'Lighting Automations on (NS-210 H4: with it off only the manual
+              restore above runs; nothing is lit by mode)'
+            condition: state
+            entity_id: !input lighting_automations
+            state: 'on'
+          - alias: Sleepytime off
+            condition: template
+            value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+              ''on'')) }}'
+          - alias: Dark
+            condition: template
+            value_template: '{{ is_dark }}'
+          - alias: 'All area lights off (NS-219: with a Fallback light set, an unavailable
+              or unknown light counts as off; without one, every area light must read
+              off, as before)'
+            condition: template
+            value_template: '{{ (area_lights | map(''states'') | select(''eq'', ''on'')
+              | list | count == 0) if fallback_light | length > 0 else (area_lights
+              | map(''states'') | reject(''eq'', ''off'') | list | count == 0) }}'
+          - alias: 'rev 44 (NS-215): not when the child G already handled this return
+              (the Light First flag was on when this run started: L1 lit the area,
+              or H-b2 restored the paused setting there; a manual dark restored there
+              stays dark)'
+            condition: template
+            value_template: '{{ not lf_on_at_run }}'
+          then:
+          - alias: Lighting by mode
+            action: script.turn_on
+            target:
+              entity_id: !input lighting_script
+            data:
+              variables:
+                light_action: by_mode
+                resend: '{{ resend }}'
+          - alias: Lighting last set (rev 35)
+            if:
+            - condition: template
+              value_template: '{{ lighting_last_set | length > 0 }}'
+            then:
+            - action: input_datetime.set_datetime
+              target:
+                entity_id: '{{ lighting_last_set }}'
+              data:
+                timestamp: '{{ now().timestamp() }}'
+          - alias: Fallback active helper off (NS-219; the fallback ends with this
+              command)
+            if:
+            - condition: template
+              value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+                ''on'') }}'
+            then:
+            - action: input_boolean.turn_off
+              target:
+                entity_id: '{{ fallback_active_helper }}'
+          - action: logbook.log
+            data:
+              name: !input log_name
+              entity_id: !input occupancy_helper
+              message: 'L6 BACK FROM THE CHILD: flag off; lighting by mode'
+          else:
+          - action: logbook.log
+            data:
+              name: !input log_name
+              entity_id: !input occupancy_helper
+              message: 'L6 BACK FROM THE CHILD (rev 44): flag {{ states(light_first_flag)
+                }}; no light: {{ ''Lighting Automations is off (only the manual restore
+                runs)'' if not is_state(lighting_automations, ''on'') else (''the
+                child G already handled the return (the Light First flag was on: L1
+                lit the area or H-b2 restored the paused setting)'' if lf_on_at_run
+                else ''conditions not met'') }}; Sleepytime {{ states(sleepytime)
+                }}, dark {{ is_dark }} (light level {{ states(light_level_sensor)
+                if light_level_sensor else ''none'' }}), area lights {{ area_lights
+                | map(''states'') | list }}'
+      - alias: 'rev 44 (NS-215, E-e): the pause is spent at the return (not while
+          it is held): p, m and l are cleared after any restore or none, so it no
+          longer survives until checkout; c, s and h stay for the Concierge'
+        if:
+        - condition: template
+          value_template: '{{ snap_helper | length > 0 and not pa_hold and (pa_sn.get(''p'')
+            == 1 or pa_sn.get(''m'') is not none) }}'
+        then:
+        - action: input_text.set_value
+          target:
+            entity_id: '{{ snap_helper }}'
+          data:
+            value: '{% set sn = states(snap_helper) | from_json({}) %}{% set d = dict(sn.items()
+              | rejectattr(''0'', ''in'', [''p'', ''m'', ''l'']) | list) if sn is
+              mapping else {} %}{{ (d | to_json) if d | count > 0 else '''' }}'
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'L6 BACK FROM THE CHILD (rev 44, E-e): the pause was spent at
+              the return and is cleared from the Visit snapshot'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L6 ignored: mark turned off but the occupancy helper is {{ states(occupancy_helper)
+            }}'
+  - alias: 'L8 MOVED IN (rev 45, Part 3.5): the Visit snapshot holds a manual held
+      setting (p 1, m 1): no lighting by mode here; the Concierge ends the pause in the
+      same run and L6 restores the held setting exactly at mark_off (the moved_in
+      event is queued before the mark change, so this reads the snapshot before L6
+      spends it; the mark is not tested because it may already be off when this run
+      starts)'
+    conditions:
+    - condition: trigger
+      id: moved_in
+    - condition: template
+      value_template: '{% set sn = (states(snap_helper) | from_json({})) if snap_helper
+        | length > 0 else {} %}{{ sn is mapping and sn.get(''p'') == 1 and sn.get(''m'')
+        == 1 }}'
+    sequence:
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'L8 MOVED IN (rev 45, Part 3.5): a held manual setting waits for
+          L6 (the pause ends with it restored); no lighting by mode'
+  - alias: L8 MOVED IN
+    conditions:
+    - condition: trigger
+      id: moved_in
+    sequence:
+    - if:
+      - alias: Sleepytime off
+        condition: template
+        value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) }}'
+      then:
+      - alias: Lighting by mode, whatever the lights are now (overrides an earlier
+          manual change)
+        action: script.turn_on
+        target:
+          entity_id: !input lighting_script
+        data:
+          variables:
+            light_action: by_mode
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+        if:
+        - condition: template
+          value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+            ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+      - if:
+        - alias: Stepped into the child
+          condition: template
+          value_template: '{{ stepped_into_child | length > 0 and is_state(stepped_into_child,
+            ''on'') }}'
+        then:
+        - alias: Light First flag on (L2 takes it back when the Concierge sends take_back)
+          action: input_boolean.turn_on
+          target:
+            entity_id: !input light_first_flag
+        else:
+        - alias: Light First flag off
+          action: input_boolean.turn_off
+          target:
+            entity_id: !input light_first_flag
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L8 MOVED IN: Sleepytime off; lighting by mode (area lights were
+            {{ area_lights | map(''states'') | list }}); flag {{ ''on (stepped into
+            the child)'' if is_state(stepped_into_child, ''on'') else ''off'' }}'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L8 MOVED IN: Sleepytime on; no light (flag untouched)'
+  - alias: L9 RELIGHT
+    conditions:
+    - condition: trigger
+      id: relight
+    sequence:
+    - if:
+      - alias: Sleepytime off
+        condition: template
+        value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) }}'
+      - alias: Dark
+        condition: template
+        value_template: '{{ is_dark }}'
+      - alias: 'All area lights off (NS-219: with a Fallback light set, an unavailable
+          or unknown light counts as off; without one, every area light must read
+          off, as before)'
+        condition: template
+        value_template: '{{ (area_lights | map(''states'') | select(''eq'', ''on'')
+          | list | count == 0) if fallback_light | length > 0 else (area_lights |
+          map(''states'') | reject(''eq'', ''off'') | list | count == 0) }}'
+      then:
+      - alias: Lighting by mode
+        action: script.turn_on
+        target:
+          entity_id: !input lighting_script
+        data:
+          variables:
+            light_action: by_mode
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+        if:
+        - condition: template
+          value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+            ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L9 RELIGHT (rev 45, Part 5.4): the manual dark ended (a newcomer
+            confirmed in P from beyond); lighting by mode'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L9 ignored: relight; Sleepytime {{ states(sleepytime) }}, dark
+            {{ is_dark }} (light level {{ states(light_level_sensor) if light_level_sensor
+            else ''none'' }}), area lights {{ area_lights | map(''states'') | list
+            }}'
+  - alias: L10 MODE CHANGE (rev 35, D-PRN-178; a hand change holds until checkout)
+    conditions:
+    - condition: trigger
+      id:
+      - mode_change
+      - extra_mode
+    - alias: A real change (not an attribute-only update of the house mode)
+      condition: template
+      value_template: '{{ trigger.id != ''mode_change'' or (trigger.from_state is
+        not none and trigger.to_state is not none and trigger.from_state.state !=
+        trigger.to_state.state) }}'
+    sequence:
+    - if:
+      - alias: Occupancy helper on
+        condition: state
+        entity_id: !input occupancy_helper
+        state: 'on'
+      - alias: Sleepytime off
+        condition: template
+        value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) }}'
+      - alias: Not stepped into the child
+        condition: template
+        value_template: '{{ not (stepped_into_child | length > 0 and is_state(stepped_into_child,
+          ''on'')) }}'
+      - alias: At least one area light on
+        condition: template
+        value_template: '{{ expand(area_lights) | selectattr(''state'', ''eq'', ''on'')
+          | list | count > 0 }}'
+      - alias: The lights are as this hanger last set them (no light changed after
+          Lighting last set plus the report margin)
+        condition: template
+        value_template: '{{ lights_as_set }}'
+      then:
+      - alias: Lighting by mode through the mode-change script (empty = the lighting
+          script)
+        action: script.turn_on
+        target:
+          entity_id: '{{ mode_change_script if mode_change_script else lighting_script
+            }}'
+        data:
+          variables:
+            light_action: by_mode
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        action: input_datetime.set_datetime
+        target:
+          entity_id: '{{ lighting_last_set }}'
+        data:
+          timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+        if:
+        - condition: template
+          value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+            ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L10 MODE CHANGE: {{ trigger.to_state.state if trigger.id == ''mode_change''
+            else (trigger.entity_id | default(''extra trigger'')) }}; lighting by
+            mode through {{ mode_change_script if mode_change_script else lighting_script
+            }}'
+      else:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L10 held: {{ trigger.to_state.state if trigger.id == ''mode_change''
+            and trigger.to_state is not none else ''extra trigger'' }}; occupancy
+            {{ states(occupancy_helper) }}, Sleepytime {{ states(sleepytime) if sleepytime
+            else ''none'' }}, stepped {{ states(stepped_into_child) if stepped_into_child
+            else ''none'' }}, area lights {{ area_lights | map(''states'') | list
+            }}, {{ ''no Lighting last set helper'' if not lighting_last_set else (''as
+            last set'' if lights_as_set else ''a light changed after the hanger set
+            it at '' ~ states(lighting_last_set) ~ '' (a hand change holds)'') }}'
+  - alias: L11 RESUME AUTO LIGHTING (NS-189)
+    conditions:
+    - condition: trigger
+      id:
+      - resume_helper
+      - resume_event
+    sequence:
+    - choose:
+      - alias: Registered, not a fresh move-in, Sleepytime off
+        conditions:
+        - condition: state
+          entity_id: !input occupancy_helper
+          state: 'on'
+        - condition: template
+          value_template: '{{ not move_in_recent }}'
+        - condition: template
+          value_template: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+            ''on'')) }}'
+        sequence:
+        - if:
+          - condition: template
+            value_template: '{{ is_dark or (expand(area_lights) | selectattr(''state'',
+              ''eq'', ''on'') | list | count > 0) }}'
+          then:
+          - alias: Lighting by mode
+            action: script.turn_on
+            target:
+              entity_id: !input lighting_script
+            data:
+              variables:
+                light_action: by_mode
+                resend: '{{ resend }}'
+        - alias: Lighting last set (rev 35)
+          if:
+          - condition: template
+            value_template: '{{ lighting_last_set | length > 0 }}'
+          then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: '{{ lighting_last_set }}'
+            data:
+              timestamp: '{{ now().timestamp() }}'
+        - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+          if:
+          - condition: template
+            value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+              ''on'') }}'
+          then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: '{{ fallback_active_helper }}'
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'L11 RESUME AUTO LIGHTING ({{ trigger.id }}): {{ ''lighting by
+              mode'' if (is_dark or (expand(area_lights) | selectattr(''state'', ''eq'',
+              ''on'') | list | count > 0)) else ''bright with every area light off:
+              no light, as auto lighting would'' }}; Lighting last set written, the
+              hand-change hold ends'
+      - alias: 'Registered, Sleepytime on: Sleepytime wins (no light); the hold still
+          ends'
+        conditions:
+        - condition: state
+          entity_id: !input occupancy_helper
+          state: 'on'
+        - condition: template
+          value_template: '{{ sleepytime | length > 0 and is_state(sleepytime, ''on'')
+            }}'
+        sequence:
+        - alias: Lighting last set (rev 35)
+          if:
+          - condition: template
+            value_template: '{{ lighting_last_set | length > 0 }}'
+          then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: '{{ lighting_last_set }}'
+            data:
+              timestamp: '{{ now().timestamp() }}'
+        - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+          if:
+          - condition: template
+            value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+              ''on'') }}'
+          then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: '{{ fallback_active_helper }}'
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'L11 RESUME AUTO LIGHTING ({{ trigger.id }}): Sleepytime on,
+              lights stay as they are; Lighting last set written'
+      default:
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L11 ignored ({{ trigger.id }}): occupancy {{ states(occupancy_helper)
+            }}, fresh move-in {{ move_in_recent }}'
+  - alias: L12 SLEEPYTIME ENDED BY A PERSON (NS-190)
+    conditions:
+    - condition: trigger
+      id: person_ended_sleepytime
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ is_dark }}'
+      then:
+      - alias: Lighting by mode
+        action: script.turn_on
+        target:
+          entity_id: !input lighting_script
+        data:
+          variables:
+            light_action: by_mode
+            resend: '{{ resend }}'
+    - alias: Lighting last set (rev 35)
+      if:
+      - condition: template
+        value_template: '{{ lighting_last_set | length > 0 }}'
+      then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: '{{ lighting_last_set }}'
+        data:
+          timestamp: '{{ now().timestamp() }}'
+    - alias: Fallback active helper off (NS-219; the fallback ends with this command)
+      if:
+      - condition: template
+        value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+          ''on'') }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: '{{ fallback_active_helper }}'
+    - action: logbook.log
+      data:
+        name: !input log_name
+        entity_id: !input occupancy_helper
+        message: 'L12 SLEEPYTIME ENDED BY A PERSON: {{ ''lighting by mode'' if is_dark
+          else ''bright, no light needed'' }}; Lighting last set written'
+  - alias: L13 FALLBACK (NS-219)
+    conditions:
+    - condition: trigger
+      id:
+      - fallback_quick
+      - fallback_window
+    - alias: 'A Fallback light and a Fallback active helper are both set (the helper
+        is required: it guards against re-arming)'
+      condition: template
+      value_template: '{{ fallback_light | length > 0 and fallback_active_helper |
+        length > 0 }}'
+    sequence:
+    - variables:
+        fb_ls: '{{ (state_attr(lighting_last_set, ''timestamp'') | float(0)) if lighting_last_set
+          | length > 0 else 0 }}'
+        fb_unavail: '{{ area_lights | select(''is_state'', [''unavailable'', ''unknown''])
+          | list }}'
+        fb_should_light: '{{ not (sleepytime | length > 0 and is_state(sleepytime,
+          ''on'')) and not (switched_off_flag | length > 0 and is_state(switched_off_flag,
+          ''on'') and is_state(occupancy_helper, ''on'')) and not (stepped_into_child
+          | length > 0 and is_state(stepped_into_child, ''on'')) and not (in_child_helper
+          | length > 0 and is_state(in_child_helper, ''on'')) and not (snap_helper
+          | length > 0 and (states(snap_helper) | from_json({})).get(''h'') == 1)
+          and (is_state(occupancy_helper, ''on'') or is_state(light_first_flag, ''on''))
+          and is_dark }}'
+        fb_none_on: '{{ area_lights | map(''states'') | select(''eq'', ''on'') | list
+          | count == 0 }}'
+        fb_before: '{{ states(fallback_light) }}'
+    - alias: 'Which case (a second variables step: it reads fb_unavail and fb_ls;
+        L-360, every variables block is self-contained)'
+      variables:
+        fb_case: '{% if fb_unavail | count == 0 %}none{% elif trigger.id == ''fallback_window''
+          %}window{% elif expand(fb_unavail) | map(attribute=''last_changed'') | map(''as_timestamp'',
+          0) | select(''le'', fb_ls) | list | count > 0 %}quick{% else %}none{% endif
+          %}'
+    - if:
+      - condition: template
+        value_template: '{{ fb_case != ''none'' }}'
+      - condition: template
+        value_template: '{{ fb_should_light }}'
+      - condition: template
+        value_template: '{{ fb_none_on }}'
+      - alias: 'Review D1: the fallback light is reachable (a call to an unreachable
+          light would be lost)'
+        condition: template
+        value_template: '{{ fb_before not in [''unavailable'', ''unknown''] }}'
+      - alias: 'Review D1: the Fallback active helper is off (every other Lighting
+          last set write turns it off, so on = the last command was this fallback;
+          a check after its own write does nothing)'
+        condition: template
+        value_template: '{{ is_state(fallback_active_helper, ''off'') }}'
+      then:
+      - if:
+        - condition: template
+          value_template: '{{ fallback_color_temp_k | int(0) > 0 }}'
+        then:
+        - action: light.turn_on
+          continue_on_error: true
+          target:
+            entity_id: '{{ fallback_light }}'
+          data:
+            brightness_pct: '{{ fallback_brightness_pct | int(11) }}'
+            color_temp_kelvin: '{{ fallback_color_temp_k | int }}'
+        else:
+        - action: light.turn_on
+          continue_on_error: true
+          target:
+            entity_id: '{{ fallback_light }}'
+          data:
+            brightness_pct: '{{ fallback_brightness_pct | int(11) }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
+      - alias: Fallback active helper on
+        action: input_boolean.turn_on
+        target:
+          entity_id: '{{ fallback_active_helper }}'
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L13 FALLBACK ({{ fb_case }}): {{ fb_unavail | join('', '') }}
+            unavailable and no area light on after the lighting command at {{ states(lighting_last_set)
+            }}; {{ fallback_light }} on at {{ fallback_brightness_pct }} %{{ ('' ''
+            ~ fallback_color_temp_k ~ '' K'') if fallback_color_temp_k | int(0) >
+            0 else '''' }} (it read {{ fb_before }} before the command); Fallback
+            active on'
+      else:
+      - if:
+        - alias: 'Log only when the room is dark with an unavailable light (Opus review:
+            no line when a light is on)'
+          condition: template
+          value_template: '{{ fb_case != ''none'' and fb_none_on }}'
+        then:
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'L13 no fallback ({{ trigger.id }}): unavailable {{ fb_unavail
+              | join('', '') }}; should light {{ fb_should_light }} (Sleepytime {{
+              states(sleepytime) if sleepytime else ''none'' }}, occupancy {{ states(occupancy_helper)
+              }}, Light First {{ states(light_first_flag) }}, dark {{ is_dark }}),
+              fallback light {{ fallback_light }} {{ fb_before }}, Fallback active
+              {{ states(fallback_active_helper) }}, area lights {{ area_lights | map(''states'')
+              | list }}'
+  - alias: L14 HAND-BACK (NS-219)
+    conditions:
+    - condition: trigger
+      id: light_back
+    - condition: template
+      value_template: '{{ fallback_active_helper | length > 0 and is_state(fallback_active_helper,
+        ''on'') }}'
+    sequence:
+    - variables:
+        hb_hand_change: '{% if lighting_last_set | length == 0 %}{{ true }}{% else
+          %}{% set ls = state_attr(lighting_last_set, ''timestamp'') | float(0) %}{{
+          ls == 0 or expand(area_lights | reject(''eq'', trigger.entity_id) | list)
+          | map(attribute=''last_updated'') | map(''as_timestamp'', 0) | select(''gt'',
+          ls + (report_margin_s | float(10))) | list | count > 0 }}{% endif %}'
+    - alias: 'What blocks the hand-back (a second variables step: it reads hb_hand_change;
+        L-360)'
+      variables:
+        hb_blocked: '{% if not is_state(lighting_automations, ''on'') %}Lighting Automations
+          off{% elif sleepytime | length > 0 and is_state(sleepytime, ''on'') %}Sleepytime
+          on{% elif not is_state(occupancy_helper, ''on'') and not is_state(light_first_flag,
+          ''on'') %}checked out{% elif (stepped_into_child | length > 0 and is_state(stepped_into_child,
+          ''on'')) or (in_child_helper | length > 0 and is_state(in_child_helper,
+          ''on'')) or (snap_helper | length > 0 and (states(snap_helper) | from_json({})).get(''h'')
+          == 1) %}in the child or paused{% elif switched_off_flag | length > 0 and
+          is_state(switched_off_flag, ''on'') and is_state(occupancy_helper, ''on'')
+          %}held dark{% elif hb_hand_change %}a person changed the lights since the
+          fallback{% endif %}'
+    - choose:
+      - alias: Nothing blocks the hand-back
+        conditions:
+        - condition: template
+          value_template: '{{ hb_blocked == '''' }}'
+        sequence:
+        - alias: Lighting by mode
+          action: script.turn_on
+          target:
+            entity_id: !input lighting_script
+          data:
+            variables:
+              light_action: by_mode
+              resend: '{{ resend }}'
+        - alias: Lighting last set (rev 35)
+          if:
+          - condition: template
+            value_template: '{{ lighting_last_set | length > 0 }}'
+          then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: '{{ lighting_last_set }}'
+            data:
+              timestamp: '{{ now().timestamp() }}'
+        - alias: Fallback active helper off
+          action: input_boolean.turn_off
+          target:
+            entity_id: '{{ fallback_active_helper }}'
+        - action: logbook.log
+          data:
+            name: !input log_name
+            entity_id: !input occupancy_helper
+            message: 'L14 HAND-BACK: {{ trigger.entity_id }} is back ({{ trigger.to_state.state
+              }}); lighting by mode again; Fallback active off'
+      default:
+      - alias: Fallback active helper off
+        action: input_boolean.turn_off
+        target:
+          entity_id: '{{ fallback_active_helper }}'
+      - action: logbook.log
+        data:
+          name: !input log_name
+          entity_id: !input occupancy_helper
+          message: 'L14 no hand-back: {{ trigger.entity_id }} is back; {{ hb_blocked
+            }}; Fallback active off'
