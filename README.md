@@ -1,6 +1,6 @@
 # ha-blueprints
 
-Home Assistant blueprints by Dion (built by Claude).
+Home Assistant blueprints by Dion, co-authored with Claude (Anthropic's AI). Commits carry a `Co-Authored-By: Claude` trailer.
 
 ## License
 
