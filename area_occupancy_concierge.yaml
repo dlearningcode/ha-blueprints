@@ -11,6 +11,10 @@ blueprint:
     calls no light, switch, satellite or display action: the lighting and satellite
     hangers read the board and its events.
 
+    Revision 48.3 (2026-12-11): the story rule (D-PRN-329); wording rider (Q4): the
+    QUIET Part 3.3 d log line says that a running sleeper window is kept and when it
+    ends. No timer, condition or service call changed.
+
     Revision 48.2 (2026-12-09, card NS-251): renamed the Area Occupancy Concierge
     (formerly the Area Occupancy Engine); the outbound event is now area_occupancy_concierge.
     Logic unchanged.
@@ -1720,7 +1724,7 @@ actions:
       {%- elif slot_type[n - 1] == ''child'' -%} {%- if sf == ''b'' -%}{%- set v =
       ''B'' if (fP and pB) else (''O'' if fP else (''S'' if pB else ''U'')) -%} {%-
       else -%}{%- set v = ''Q'' if (not fB and not pB) else (''B'' if (pB and pP)
-      else (''I'' if pB else ''U'')) -%}{%- endif -%} {%- else -%} {%- if sf == ''p''
+      else (''I'' if (pB or (fB and not fP and not pP and bit(b, 1024) != ''1'')) else ''U'')) -%}{%- endif -%} {%- else -%} {%- if sf == ''p''
       -%}{%- set v = ''B'' if (fB and pP) else (''X'' if fB else (''E'' if pP else
       ''U'')) -%} {%- elif sf == ''b'' -%}{# Opus ruling Q3(b): an X after the last
       G while P still reports meets neither line of 1.7: UNCLEAR, W decides; rev 47.1 (R-122 a, D-PRN-272, JUDGMENT_v3 rule 3 and Part 2): an X already on at the last G (bit 1024) with nobody still reporting on either side at the close is UNCLEAR, not ENDED IN P #}{%-
@@ -4076,7 +4080,7 @@ actions:
     data:
       name: '{{ log_name }}'
       message: 'QUIET (rev 44, Part 3.3 d): {{ (''nobody in P, no child flag: MAY
-        BE EMPTY; '' ~ (''Sleepytime is on: '' ~ (''a still zone is reporting: the level is written High (nk), no window'' if qd_still else (''the sleeper window starts ('' ~ proof_watch_min ~ '' min, ordinary sensors are no proof)'')) if qd_sleepy else ''the courtesy call follows'') ~ (''; the level is written Low (a validated exit, rev 48, D-PRN-311)'' if not (qd_sleepy and qd_still) else '''')) if qd_d else
+        BE EMPTY; '' ~ (''Sleepytime is on: '' ~ (''a still zone is reporting: the level is written High (nk), no window'' if qd_still else ((''the running sleeper window is kept, not restarted; it ends '' ~ ((''at '' ~ as_local(as_datetime(state_attr(quiet_timer, ''finishes_at''))).strftime(''%-I:%M:%S %p'')) if state_attr(quiet_timer, ''finishes_at'') else ''when its timer finishes'') ~ '' (ordinary sensors are no proof)'') if qd_win else (''the sleeper window starts ('' ~ proof_watch_min ~ '' min, ordinary sensors are no proof)''))) if qd_sleepy else ''the courtesy call follows'') ~ (''; the level is written Low (a validated exit, rev 48, D-PRN-311)'' if not (qd_sleepy and qd_still) else '''')) if qd_d else
         (''BOTH at an exit transition (Low, see above)'' if qd_qv else ''an exit with a child flag held (no checkout path)'') }}{{ ''; Human entry
         off (a validated exit, rev 48: the Human entry Medium floor no longer applies)'' if qd_heoff
         else '''' }}'
