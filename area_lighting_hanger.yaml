@@ -1,6 +1,6 @@
 blueprint:
   name: Area Lighting Hanger
-  description: "The lighting side of the Area Occupancy Concierge for one area. It never decides occupancy: it reads the board the Concierge writes (the occupancy helper, In the child, the stepped-into-the-child mark, Sleepytime, the transition story, the Visit snapshot) and the Concierge's events (event type area_occupancy_concierge, matched on this area's key), and runs the area's light rules: L1 Light First, L2 take back, L3 to L8 follow occupancy and the child transition, L9 relight, L10 mode change, L11 resume auto lighting, L12 Sleepytime ended by a person, L13 and L14 light fallbacks. Light commands go through the area's lighting-by-mode script (the fallback light and the restore of a paused manual setting excepted) and write the area's Lighting last set helper; a hand change holds until checkout (no timer on a manual setting). Each rule is its own choose branch named by its rule id, with one logbook line per action.\n\nRevision 45.1 (2026-12-09, card NS-251): listens for area_occupancy_concierge (the Area Occupancy Concierge, formerly the Area Occupancy Engine); wording only; the house mode input has no default. History: the commits of dlearningcode/ha-blueprints."
+  description: "The lighting side of the Area Occupancy Concierge for one area. It never decides occupancy: it reads the board the Concierge writes (the occupancy helper, In the child, the stepped-into-the-child mark, Sleepytime, the transition story, the Visit snapshot) and the Concierge's events (event type area_occupancy_concierge, matched on this area's key), and runs the area's light rules: L1 Light First, L2 take back, L3 to L8 follow occupancy and the child transition, L9 relight, L10 mode change, L11 resume auto lighting, L12 Sleepytime ended by a person, L13 and L14 light fallbacks. Light commands go through the area's lighting-by-mode script (the fallback light and the restore of a paused manual setting excepted) and write the area's Lighting last set helper; a hand change holds until checkout (no timer on a manual setting). Each rule is its own choose branch named by its rule id, with one logbook line per action.\n\nRevision 46 (2026-12-12, card NS-255, D-PRN-330): new input Parent lights while a child is held (pause, the default, or stay on). With stay on, L5 INTO THE CHILD makes no light action and does not set Lighting last set, and L6 BACK FROM THE CHILD and the paused-setting restore at a child G (L1, H-b2) make none either: the lights keep their setting while the area is stepped into the child, and nothing is brought back. Every other step of those rules (flags, the Visit snapshot, the logbook lines) is unchanged. With pause the hanger behaves as revision 45.1.\n\nRevision 45.1 (2026-12-09, card NS-251): listens for area_occupancy_concierge (the Area Occupancy Concierge, formerly the Area Occupancy Engine); wording only; the house mode input has no default. History: the commits of dlearningcode/ha-blueprints."
   domain: automation
   author: Dion (built by Claude)
   homeassistant:
@@ -90,6 +90,24 @@ blueprint:
               - input_text
               multiple: false
               reorder: false
+        parent_lights_held:
+          name: Parent lights while a child is held (rev 46)
+          description: 'What this area''s lights do while P EMPTY is on because a child
+            is held (the Stepped into child mark is on). Pause (the default): the
+            lights go dark and come back as they were. Stay on: the lights keep their
+            setting and nothing is brought back, like a hotel lobby whose lights stay
+            on while someone is at the desk. Rev 46, D-PRN-330.'
+          default: pause
+          selector:
+            select:
+              options:
+              - label: Pause (lights off, back as they were)
+                value: pause
+              - label: Stay on (lights keep their setting)
+                value: stay_on
+              multiple: false
+              custom_value: false
+              sort: false
         light_first_flag:
           name: Light First flag
           description: Written by this hanger (rev 44 - on in L1, including its child
@@ -400,6 +418,8 @@ variables:
   stepped_raw: !input stepped_into_child
   in_child_raw: !input in_child
   snap_raw: !input visit_snapshot
+  parent_lights_held: !input parent_lights_held
+  lights_stay: '{{ parent_lights_held == ''stay_on'' }}'
   light_first_flag: !input light_first_flag
   sleepytime_raw: !input sleepytime
   transition_story: !input transition_story
@@ -648,7 +668,7 @@ actions:
         | length > 0 else {} %}{{ sn is mapping and sn.get(''p'') == 1 and ((stepped_into_child
         | length > 0 and is_state(stepped_into_child, ''on'')) or sn.get(''h'') ==
         1) and (sn.get(''m'') == 1 or (sn.get(''l'') or []) | count > 0) and not la_off_after_mark
-        and not (sleepytime | length > 0 and is_state(sleepytime, ''on'')) }}'
+        and not (sleepytime | length > 0 and is_state(sleepytime, ''on'')) and not lights_stay }}'
     sequence:
     - alias: 'H-b2 (a): read the paused setting'
       variables:
@@ -1067,24 +1087,29 @@ actions:
       - mark_on
       - into_child
     sequence:
-    - alias: Area lights off
-      action: script.turn_on
-      target:
-        entity_id: !input lighting_script
-      data:
-        variables:
-          light_action: 'off'
-          resend: '{{ resend }}'
-    - alias: Lighting last set (rev 35)
+    - alias: 'rev 46 (D-PRN-330): with Parent lights while a child is held = stay on, no light action and no Lighting last set'
       if:
       - condition: template
-        value_template: '{{ lighting_last_set | length > 0 }}'
+        value_template: '{{ not lights_stay }}'
       then:
-      - action: input_datetime.set_datetime
+      - alias: Area lights off
+        action: script.turn_on
         target:
-          entity_id: '{{ lighting_last_set }}'
+          entity_id: !input lighting_script
         data:
-          timestamp: '{{ now().timestamp() }}'
+          variables:
+            light_action: 'off'
+            resend: '{{ resend }}'
+      - alias: Lighting last set (rev 35)
+        if:
+        - condition: template
+          value_template: '{{ lighting_last_set | length > 0 }}'
+        then:
+        - action: input_datetime.set_datetime
+          target:
+            entity_id: '{{ lighting_last_set }}'
+          data:
+            timestamp: '{{ now().timestamp() }}'
     - alias: Fallback active helper off (NS-219; the fallback ends with this command)
       if:
       - condition: template
@@ -1103,7 +1128,7 @@ actions:
         name: !input log_name
         entity_id: !input occupancy_helper
         message: 'L5 INTO THE CHILD ({{ ''mark turned on'' if trigger.id == ''mark_on''
-          else ''into_child event'' }}): area lights off; flag off'
+          else ''into_child event'' }}): {{ ''area lights stay on (Parent lights while a child is held: stay on)'' if lights_stay else ''area lights off'' }}; flag off'
   - alias: L6 BACK FROM THE CHILD
     conditions:
     - condition: trigger
@@ -1138,7 +1163,7 @@ actions:
         - alias: 'NS-210: a MANUAL setting was paused and Sleepytime is off'
           condition: template
           value_template: '{{ pa_manual and not pa_hold and not (sleepytime | length
-            > 0 and is_state(sleepytime, ''on'')) }}'
+            > 0 and is_state(sleepytime, ''on'')) and not lights_stay }}'
         then:
         - alias: 'rev 42 v2 (NS-210 R9): the paused setting comes back EXACTLY: a
             light Light First lit at the child G that was not in the paused setting
@@ -1249,6 +1274,9 @@ actions:
               stays dark)'
             condition: template
             value_template: '{{ not lf_on_at_run }}'
+          - alias: 'rev 46 (D-PRN-330): Parent lights while a child is held = stay on: the lights were never darkened, so nothing is brought back'
+            condition: template
+            value_template: '{{ not lights_stay }}'
           then:
           - alias: Lighting by mode
             action: script.turn_on
@@ -1289,11 +1317,11 @@ actions:
               name: !input log_name
               entity_id: !input occupancy_helper
               message: 'L6 BACK FROM THE CHILD (rev 44): flag {{ states(light_first_flag)
-                }}; no light: {{ ''Lighting Automations is off (only the manual restore
+                }}; no light: {{ ''Parent lights while a child is held: stay on (the lights were never darkened, nothing is brought back)'' if lights_stay else (''Lighting Automations is off (only the manual restore
                 runs)'' if not is_state(lighting_automations, ''on'') else (''the
                 child G already handled the return (the Light First flag was on: L1
                 lit the area or H-b2 restored the paused setting)'' if lf_on_at_run
-                else ''conditions not met'') }}; Sleepytime {{ states(sleepytime)
+                else ''conditions not met'')) }}; Sleepytime {{ states(sleepytime)
                 }}, dark {{ is_dark }} (light level {{ states(light_level_sensor)
                 if light_level_sensor else ''none'' }}), area lights {{ area_lights
                 | map(''states'') | list }}'

@@ -11,6 +11,14 @@ blueprint:
     calls no light, switch, satellite or display action: the lighting and satellite
     hangers read the board and its events.
 
+    Revision 48.4 (2026-12-12, card NS-255, D-OFFC-054, D-PRN-330, D-PRN-331): a parent
+    and a child that each have their own Concierge (new input Who writes In the child,
+    and, in the child, Parent area (read only)); the inputs The night watch (min) and
+    Modes that hold the Sleepytime countdown are removed (they had no effect since
+    revision 48 fix 3b). What the lights do while a child is held (D-PRN-330) is not
+    decided here: it is an input of the lighting hanger, revision 46. With the new
+    inputs left at their defaults the area behaves as in 48.3.
+
     Revision 48.3 (2026-12-11): the story rule (D-PRN-329); wording rider (Q4): the
     QUIET Part 3.3 d log line says that a running sleeper window is kept and when it
     ends. No timer, condition or service call changed.
@@ -65,7 +73,7 @@ blueprint:
         house_mode:
           name: House mode
           description: 'The input_select that holds the house mode: E13''s light-at-night
-            and protected modes, and the night watch''s hold modes.'
+            and protected modes.'
           selector:
             entity:
               domain:
@@ -123,44 +131,7 @@ blueprint:
           description: 'E13 only (D-PRN-176; rev 43 NS-218 part 2). The modes whose
             start E13''s state side reads: a registered area with every Sleepytime
             light off goes into Sleepytime when one of them begins. It no longer holds
-            the Sleepytime countdown (E14): that is the input Modes that hold the
-            Sleepytime countdown.'
-          default:
-          - Weekday Late
-          - Weekend Late
-          - Weekday Early
-          - Weekend Early
-          selector:
-            select:
-              multiple: true
-              custom_value: true
-              options:
-              - Weekday Late
-              - Weekend Late
-              - Weekday Early
-              - Weekend Early
-              sort: false
-        watch_night_min:
-          name: The night watch (min, rev 44; no longer started, rev 48 fix 3b)
-          description: 'Part 4.2 (was the Sleepytime countdown, D-PRN-175). Since fix 3b
-            (D-PRN-325 full form) a validated exit under Sleepytime no longer starts
-            a night watch: the fixed sleeper window (Sleeper window under Sleepytime,
-            default 30 min) replaces it. This input is kept and no longer read for any
-            duration.'
-          default: 10
-          selector:
-            number:
-              min: 1.0
-              max: 600.0
-              step: 1.0
-              unit_of_measurement: min
-              mode: box
-        countdown_hold_modes:
-          name: Modes that hold the Sleepytime countdown
-          description: Part 4.2 (D-MSTR-145). While the house mode is one of these
-            the night watch waits (its timer is paused) and runs on when they end.
-            For areas whose occupants leave the area for the bathroom at night; empty
-            for an en-suite area.
+            the Sleepytime countdown (E14).'
           default:
           - Weekday Late
           - Weekend Late
@@ -1127,6 +1098,54 @@ blueprint:
               - notify
               multiple: false
               reorder: false
+    paired_areas:
+      name: Parent and child with their own Concierges (rev 48.4)
+      icon: mdi:family-tree
+      collapsed: true
+      input:
+        in_child_writer:
+          name: Who writes In the child
+          description: 'Parent area only. This Concierge (the default): it writes In the
+            child, as before. The child''s own Concierge: the In the child helper is the
+            child''s occupancy helper, this Concierge only reads it, its own child watch
+            is off, and it asks the child to check out with an area_occupancy_command
+            event sent to the Home Assistant area of that helper (the child sets its Home
+            Assistant area to it).'
+          default: this
+          selector:
+            select:
+              options:
+              - label: This Concierge
+                value: this
+              - label: The child's own Concierge
+                value: child
+              multiple: false
+              custom_value: false
+              sort: false
+        parent_confidence:
+          name: Parent area confidence select (read only)
+          description: 'Child area only. The parent''s confidence select. While the parent
+            is unregistered (with its Human entry off) a story of Low level here does
+            nothing (D-PRN-278). Empty = unused.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_select
+              multiple: false
+              reorder: false
+        parent_human_entry:
+          name: Parent area Human entry helper (read only)
+          description: 'Child area only. The parent''s Human entry helper. While it is on,
+            every registration here is at least Medium, as with this area''s own Human
+            entry. Empty = unused.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
     timers:
       name: Timers
       icon: mdi:timer-outline
@@ -1254,7 +1273,6 @@ variables:
   watch_low_min: !input watch_low_min
   watch_after_wake_min: !input watch_after_wake_min
   watch_medium_min: !input watch_medium_min
-  watch_night_min: !input watch_night_min
   proof_watch_min: !input proof_watch_min
   correction_s: !input correction_window_s
   outer_l: !input outer_switches
@@ -1266,7 +1284,6 @@ variables:
   sleepytime_lights: !input sleepytime_lights
   light_night_modes: !input light_night_modes
   protected_modes: !input protected_modes
-  hold_modes: !input countdown_hold_modes
   voice_log_entity: !input voice_log_entity
   m_sensors: !input m_sensors
   w_only_m: !input w_only_m
@@ -1304,6 +1321,12 @@ variables:
   rank_guard_e: !input rank_guard_script
   courtesy_script_e: !input courtesy_script
   other_helpers: !input other_automation_helpers
+  child_mode: !input in_child_writer
+  child_own: '{{ child_mode == ''child'' }}'
+  parent_conf_raw: !input parent_confidence
+  parent_he_raw: !input parent_human_entry
+  parent_conf: '{{ parent_conf_raw if parent_conf_raw is string else (parent_conf_raw | first | default('''')) }}'
+  parent_he: '{{ parent_he_raw if parent_he_raw is string else (parent_he_raw | first | default('''')) }}'
   slot_g:
   - !input t1_g
   - !input t2_g
@@ -1340,6 +1363,7 @@ variables:
   child_limit_timer: '{{ child_limit_raw if child_limit_raw is string else (child_limit_raw
     | first | default('''')) }}'
 trigger_variables:
+  child_mode_t: !input in_child_writer
   ha_area_t: !input ha_area
   area_key_t: !input area_key
 triggers:
@@ -1519,6 +1543,18 @@ triggers:
 - trigger: state
   entity_id: !input house_mode
   id: mode_change
+- trigger: state
+  entity_id: !input in_child
+  from: 'off'
+  to: 'on'
+  id: flag_on
+  enabled: '{{ child_mode_t == ''child'' }}'
+- trigger: state
+  entity_id: !input in_child
+  from: 'on'
+  to: 'off'
+  id: flag_off
+  enabled: '{{ child_mode_t == ''child'' }}'
 conditions: []
 actions:
 - alias: Derived settings (static)
@@ -1595,6 +1631,11 @@ actions:
       0) }}'
     stepped: '{{ is_state(stepped_into_child, ''on'') }}'
     in_child: '{{ is_state(in_child_helper, ''on'') }}'
+    ch_area: '{{ (area_id(in_child_helper) or '''') if (child_own and in_child_helper | length > 0) else '''' }}'
+    cp_on: '{{ parent_conf | length > 0 and states(parent_conf) in [''None'', ''Low'', ''Medium'', ''High''] }}'   # the state is read inside the template: a variable holding the text None would be parsed to the value None
+    cp_rank: '{{ {''Low'': 1, ''Medium'': 2, ''High'': 3}.get(states(parent_conf), 0) if cp_on else 0 }}'
+    cp_he_on: '{{ parent_he | length > 0 and is_state(parent_he, ''on'') }}'
+    cp_unreg: '{{ cp_on and cp_rank == 0 and not cp_he_on }}'
     sleepy: '{{ is_state(sleepytime, ''on'') }}'
     hold_active: '{{ is_state(hold_timer, ''active'') }}'
     question_open: '{{ is_state(question_timer, ''active'') }}'
@@ -1989,11 +2030,11 @@ actions:
           if lv > z.r %}{% set z.r = lv %}{% endif %}{% endfor %}{{ z.r }}'
     - variables:
         r6_own: '{{ 3 if (r6_press and not r6.ct) else (2 if r6_hu else 1) }}'
-        r6_skip: '{{ r6.ct and not r6_reg and not r6_hu and not r6_he and r6_pl |
-          int(0) == 0 }}'
+        r6_skip: '{{ (r6.ct and not r6_reg and not r6_hu and not r6_he and r6_pl |
+          int(0) == 0) or (cp_unreg and not r6.ct and r6.v == ''E'' and not r6_reg and not r6_hu and not r6_he and r6_own | int(1) == 1) }}'   # rev 48.4 C-b: the second clause is D-PRN-278 seen from a child with a parent pair
     - variables:
         r6_lvl: '{{ {3: ''High'', 2: ''Medium''}.get([r6_own | int(1), (r6_pl | int(0))
-          if r6.ct else 0, (2 if r6_he else 0)] | max, ''Low'') }}'
+          if r6.ct else 0, (2 if (r6_he or cp_he_on) else 0)] | max, ''Low'') }}'   # rev 48.4 C-a (Human entry half): the parent's Human entry counts as this area's own for a registration
     - choose:
       - alias: 'Part 2.5 A: the suite is unregistered (no story in P has put anyone
           in P and Human entry is off: 2.2 says Human entry drives 2.4) and this child
@@ -2005,7 +2046,7 @@ actions:
         - action: logbook.log
           data:
             name: '{{ log_name }}'
-            message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.5 A): the suite is unregistered
+            message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.5 A{{ '', rev 48.4 C-b, the parent area is unregistered with Human entry off'' if not r6.ct else '''' }}): {{ ''the suite'' if r6.ct else ''this area'' }} is unregistered
               and this G is not tagged Human only: {{ n1_vword.get(r6.v, r6.v) }}
               does nothing'
             entity_id: '{{ occupancy_helper }}'
@@ -2017,7 +2058,7 @@ actions:
         sequence:
         - if:
           - condition: template
-            value_template: '{{ in_child_helper | length > 0 }}'
+            value_template: '{{ in_child_helper | length > 0 and not child_own }}'
           then:
           - action: input_boolean.turn_on
             target:
@@ -2038,8 +2079,8 @@ actions:
           data:
             name: '{{ log_name }}'
             message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.4): {{ n1_vword.get(r6.v,
-              r6.v) }}: In the child on{{ ''; the suite registered at '' ~ r6_lvl
-              if not r6_reg else '''' }}; P EMPTY is decided at quiet{{ ''; Human entry is on: a registration is at least Medium, a child transition never lowers the level (rev 47.1, D-PRN-299)'' if r6_he else '''' }}'
+              r6.v) }}: In the child {{ "is written by the child''s own Concierge, not here" if child_own else ''on'' }}{{ ''; the suite registered at '' ~ r6_lvl
+              if not r6_reg else '''' }}; P EMPTY is decided at quiet{{ ''; Human entry is on: a registration is at least Medium, a child transition never lowers the level (rev 47.1, D-PRN-299)'' if (r6_he or cp_he_on) else '''' }}'
             entity_id: '{{ occupancy_helper }}'
       - alias: 'Child transition, OUT OF THE CHILD: the flag off (its watch ends)
           and P EMPTY off with it (rev 45, D-PRN-286: the pause rests on the flag)'
@@ -2052,7 +2093,7 @@ actions:
               ''on'') }}'
         - if:
           - condition: template
-            value_template: '{{ in_child_helper | length > 0 }}'
+            value_template: '{{ in_child_helper | length > 0 and not child_own }}'
           then:
           - action: input_boolean.turn_off
             target:
@@ -2068,7 +2109,7 @@ actions:
           data:
             name: '{{ log_name }}'
             message: 'STORY READ T{{ r6.k }} (rev 45, Part 2.4): OUT OF THE CHILD:
-              In the child off; {{ ''P EMPTY off (the pause ends with the flag it
+              In the child {{ "is written by the child''s own Concierge, not here" if child_own else ''off'' }}; {{ ''P EMPTY off (the pause ends with the flag it
               rested on, D-PRN-286); '' if oc_mark else '''' }}the walker is someone
               in P (decided at quiet){{ ''; a read forced by the cut: only the flags go off (rev 47.1 option A, D-PRN-219, D-PRN-286)'' if n1_kind == ''g_on'' else '''' }}'
             entity_id: '{{ occupancy_helper }}'
@@ -2092,7 +2133,7 @@ actions:
             message: 'STORY READ T{{ r6.k }} (rev 44, Part 2.3): ENDED IN P with no
               other story open: P registered at once ({{ r6_lvl }}{{ '', an outer
               press joined'' if r6_press else '''' }}{{ '', Human only G'' if r6_hu
-              else '''' }}{{ '', Human entry on: at least Medium (rev 47.1, D-PRN-299)'' if r6_he else '''' }})'
+              else '''' }}{{ '', Human entry on: at least Medium (rev 47.1, D-PRN-299)'' if (r6_he or cp_he_on) else '''' }})'
             entity_id: '{{ occupancy_helper }}'
       default: []
 - alias: 'N1 (rev 44) THE TRANSITION READER, part 7: an UNCLEAR child transition story
@@ -2105,7 +2146,7 @@ actions:
     sequence:
     - if:
       - condition: template
-        value_template: '{{ in_child_helper | length > 0 }}'
+        value_template: '{{ in_child_helper | length > 0 and not child_own }}'
       then:
       - action: input_boolean.turn_on
         target:
@@ -2121,14 +2162,14 @@ actions:
         data:
           select_entity: !input confidence_select
           level: '{{ ''High'' if ((n1_sx.get(''q'', '''') | string) ~ ''--'')[:2]
-            == ''iH'' else (''Medium'' if (repeat.item.hu or he_on or ((n1_sx.get(''q'', '''')
+            == ''iH'' else (''Medium'' if (repeat.item.hu or he_on or cp_he_on or ((n1_sx.get(''q'', '''')
             | string) ~ ''--'')[:2] == ''iM'') else ''Low'') }}'
           direct: false
     - action: logbook.log
       data:
         name: '{{ log_name }}'
         message: 'STORY FINAL T{{ repeat.item.k }} (rev 44, Part 3.2): UNCLEAR with
-          nobody seen in P in W: INTO THE CHILD, In the child on{{ ''; Human entry is on: a registration is at least Medium (rev 47.1, D-PRN-299)'' if he_on else '''' }}'
+          nobody seen in P in W: INTO THE CHILD, In the child {{ "is written by the child''s own Concierge, not here" if child_own else ''on'' }}{{ ''; Human entry is on: a registration is at least Medium (rev 47.1, D-PRN-299)'' if (he_on or cp_he_on) else '''' }}'
         entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) THE TRANSITION READER, part 8: Human entry on the instant a
     Human only G turns on, either direction (2.2)'
@@ -2173,10 +2214,41 @@ actions:
   - condition: template
     value_template: '{{ ev_id == ''cmd_child_clear'' }}'
   then:
-  - alias: In the child off (rev 28, first)
-    action: input_boolean.turn_off
-    target:
-      entity_id: !input in_child
+  - alias: In the child off (rev 28, first; not written here when the child's own Concierge writes it, rev 48.4 P-a)
+    if:
+    - condition: template
+      value_template: '{{ not child_own }}'
+    then:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: !input in_child
+  - alias: 'rev 48.4 (P-e): the child''s own Concierge is asked to check out: an area_occupancy_command request with the original source, never a write'
+    if:
+    - condition: template
+      value_template: '{{ child_own and ch_area | length > 0 }}'
+    then:
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ ch_area }}'
+        kind: checkout
+        source: '{{ cm_src }}'
+        via: '{{ cm_via }}'
+        requested_by: '{{ log_name }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'CHILD CLEAR (rev 48.4, P-e): the child''s own Concierge ({{ ch_area }}) is asked to check out (source {{ cm_src }}, via {{ cm_via if cm_via else ''none'' }}); this Concierge writes nothing of the child''s'
+        entity_id: '{{ occupancy_helper }}'
+    else:
+    - if:
+      - condition: template
+        value_template: '{{ child_own }}'
+      then:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'CHILD CLEAR (rev 48.4, P-e): no checkout request sent: the In the child helper has no Home Assistant area to address'
+          entity_id: '{{ occupancy_helper }}'
   - alias: Mark off
     action: input_boolean.turn_off
     target:
@@ -2854,7 +2926,7 @@ actions:
           | list) | combine({''q'': ''x-00''} if c7_to_quiet else {})) | to_json }}'
     - if:
       - condition: template
-        value_template: '{{ c7_un_c }}'
+        value_template: '{{ c7_un_c and not child_own }}'
       then:
       - action: input_boolean.turn_off
         target:
@@ -3261,7 +3333,7 @@ actions:
     - alias: E8 In the child -> pause the child's watch (the flag stays)
       if:
       - condition: template
-        value_template: '{{ in_child and child_limit_timer | length > 0 }}'
+        value_template: '{{ in_child and child_limit_timer | length > 0 and not child_own }}'
       then:
       - action: timer.pause
         target:
@@ -3375,7 +3447,7 @@ actions:
       - alias: 'E8 LIGHTS OUT OFF while In the child: resume the child''s watch'
         conditions:
         - condition: template
-          value_template: '{{ in_child and child_limit_timer | length > 0 }}'
+          value_template: '{{ in_child and child_limit_timer | length > 0 and not child_own }}'
         sequence:
         - choose:
           - alias: E8 watch paused -> resume it (start with no duration)
@@ -3456,7 +3528,7 @@ actions:
         - action: logbook.log
           data:
             name: '{{ log_name }}'
-            message: 'P''S WATCH WAITS FOR THE QUIET READ (rev 47.1, D-PRN-298): {{ ''the night watch ('' ~ watch_night_min ~ '' min)'' if w9_nw else (''the watch after the wake ('' ~ watch_after_wake_min ~ '' min)'' if w9_wk else states(confidence_select) ~ '' watch'') }} is due while a story in P is still open (transition{{ ''s'' if (w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) > 1 else '''' }} T{{ w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | sort | join('', T'') }}); no courtesy call is asked now; the quiet read of the story decides'
+            message: 'P''S WATCH WAITS FOR THE QUIET READ (rev 47.1, D-PRN-298): {{ ''the night watch'' if w9_nw else (''the watch after the wake ('' ~ watch_after_wake_min ~ '' min)'' if w9_wk else states(confidence_select) ~ '' watch'') }} is due while a story in P is still open (transition{{ ''s'' if (w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) > 1 else '''' }} T{{ w9_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | sort | join('', T'') }}); no courtesy call is asked now; the quiet read of the story decides'
             entity_id: '{{ occupancy_helper }}'
       - alias: 'P''s watch ran out: registered, P EMPTY off, below High (or the night
           watch)'
@@ -3488,7 +3560,7 @@ actions:
           - action: logbook.log
             data:
               name: '{{ log_name }}'
-              message: 'P''S WATCH RAN OUT (rev 48): the night watch ({{ watch_night_min }} min) is due and {{ w9_held | join('', '') }} {{ ''is'' if w9_held | count == 1 else ''are'' }} reporting: the dark call is answered at once (D-PRN-253 10:28 ruling 3); High again, no watch while Sleepytime stays on (nk, D-PRN-305)'
+              message: 'P''S WATCH RAN OUT (rev 48): the night watch is due and {{ w9_held | join('', '') }} {{ ''is'' if w9_held | count == 1 else ''are'' }} reporting: the dark call is answered at once (D-PRN-253 10:28 ruling 3); High again, no watch while Sleepytime stays on (nk, D-PRN-305)'
               entity_id: '{{ occupancy_helper }}'
           else:
           - action: input_text.set_value
@@ -3500,8 +3572,7 @@ actions:
           - action: logbook.log
             data:
               name: '{{ log_name }}'
-              message: 'P''S WATCH RAN OUT (rev 44, Part 4.3): {{ ''the night watch
-                ('' ~ watch_night_min ~ '' min)'' if w9_nw else (''the watch after the wake ('' ~ watch_after_wake_min ~ '' min)'' if w9_wk else states(confidence_select)
+              message: 'P''S WATCH RAN OUT (rev 44, Part 4.3): {{ ''the night watch'' if w9_nw else (''the watch after the wake ('' ~ watch_after_wake_min ~ '' min)'' if w9_wk else states(confidence_select)
                 ~ '' watch'') }} with no fresh sign from P; the courtesy call follows
                 at the end of the run'
               entity_id: '{{ occupancy_helper }}'
@@ -3556,7 +3627,7 @@ actions:
           + (s[8] | float) %}{% if z.t == 0 or e < z.t %}{% set z.t = e %}{% endif
           %}{% endfor %}{{ z.t }}'
         e10_rc: '{{ (e10_fix.get(''r'', 0) | int(0)) % 2 == 1 and not is_state(quiet_timer, ''active'') and registered and not stepped and (level_rank in [1, 2] or e10_fix.get(''nw'', 0) | int(0) == 1 or (e10_fix.get(''ls'', '''') | string) == ''w'') }}'
-        e10_rd: '{{ ((e10_fix.get(''r'', 0) | int(0)) // 2) % 2 == 1 and child_limit_timer | length > 0 and not is_state(child_limit_timer, ''active'') and in_child and not sleepy }}'
+        e10_rd: '{{ ((e10_fix.get(''r'', 0) | int(0)) // 2) % 2 == 1 and child_limit_timer | length > 0 and not is_state(child_limit_timer, ''active'') and in_child and not sleepy and not child_own }}'
     - variables:
         e10_call: '{% set c = (e10_fix.get(''cc'', '''') | string | lower) if not courtesy_active else '''' %}{% set r = (''n'' if e10_fix.get(''nw'', 0) | int(0) == 1 else ''p'') if e10_rc else '''' %}{{ c ~ (r if r not in c else '''') ~ (''c'' if (e10_rd and ''c'' not in c) else '''') }}'
         e10_held: '{{ (m_sensors + w_only_m + child_x_all) | select(''is_state'', ''on'') | list }}'
@@ -3641,6 +3712,8 @@ actions:
     - condition: trigger
       id:
       - child_done
+    - condition: template
+      value_template: '{{ not child_own }}'
     sequence:
     - variables:
         cw_open: '{% set p = states(transition_story) | from_json({}) %}{{ ((p if p is mapping else {}).keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) > 0 }}'
@@ -3745,6 +3818,16 @@ actions:
         name: '{{ log_name }}'
         message: 'AREA ACTION (rev 48): {{ aa_src if aa_src else ''undeclared'' }} Sleepytime request recorded; nothing else changes here'
         entity_id: '{{ occupancy_helper }}'
+  - alias: 'rev 48.4 (P-c) the child''s own Concierge turned In the child on or off: a read of its flag, nothing is written here; the quiet rules below decide what P does'
+    conditions:
+    - condition: template
+      value_template: '{{ ev_id in [''flag_on'', ''flag_off''] }}'
+    sequence:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'IN THE CHILD {{ ''ON'' if ev_id == ''flag_on'' else ''OFF'' }} (rev 48.4, P-c): the child''s own Concierge turned the flag {{ ''on'' if ev_id == ''flag_on'' else ''off'' }}; registered {{ registered }}, P EMPTY {{ stepped }}, Sleepytime {{ sleepy }}; the quiet rules decide what P does (a story still open in P decides at its own quiet read)'
+        entity_id: '{{ occupancy_helper }}'
   default:
   - alias: 'rev 41 (NS-208): an HA voice or Alexa run that counts for nothing: a logbook
       line only'
@@ -3819,11 +3902,28 @@ actions:
         entity_id: !input stepped_into_child
   - if:
     - condition: template
-      value_template: '{{ in_child_helper | length > 0 }}'
+      value_template: '{{ in_child_helper | length > 0 and not child_own }}'
     then:
     - action: input_boolean.turn_off
       target:
         entity_id: !input in_child
+  - alias: 'rev 48.4 (P-e): a checkout COMMAND is also sent to the child''s own Concierge as a request (the original source), never a write'
+    if:
+    - condition: template
+      value_template: '{{ child_own and ev_id == ''cmd_checkout'' and ch_area | length > 0 }}'
+    then:
+    - event: area_occupancy_command
+      event_data:
+        area: '{{ ch_area }}'
+        kind: checkout
+        source: '{{ cm_src }}'
+        via: '{{ cm_via }}'
+        requested_by: '{{ log_name }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'CHECKOUT (rev 48.4, P-e): the child''s own Concierge ({{ ch_area }}) is asked to check out (source {{ cm_src }}, via {{ cm_via if cm_via else ''none'' }}); this Concierge writes nothing of the child''s'
+        entity_id: '{{ occupancy_helper }}'
   - alias: 'step 2: P''s watch and the child''s watch stop'
     action: timer.cancel
     target:
@@ -3933,6 +4033,11 @@ actions:
       + (margin_s | float(2)) %}{% set h.v = true %}{% endif %}{% endfor %}{{ is_state(occupancy_helper,
       ''on'') and h.v }}'
 - variables:
+    qd_open0: '{{ (qd_sx.keys() | select(''in'', [''1'', ''2'', ''3'', ''4'']) | list | count) == 0 }}'
+    qd_fon: '{{ child_own and ev_id == ''flag_on'' and qd_open0 and qd_reg and qd_flag and not qd_mark and not qd_sleepy and not qd_hold and courtesy_active and ''p'' in (qd_sx.get(''cc'', '''') | string) }}'   # rev 48.4 P-c: the child's own Concierge turned In the child on while P's own call asks who is here: nobody in P, into the child
+    qd_foff: '{{ child_own and ev_id == ''flag_off'' and qd_open0 and qd_reg and qd_mark and not qd_flag and not qd_sleepy }}'   # rev 48.4 P-c: the flag went off while P EMPTY is on and no story is open: P decides by its own 3.3 d path
+    qd_syn: '{{ qd_fon or qd_foff }}'
+- variables:
     qd_plt: '{{ (qd_plr[:-1] | int(0)) if qd_plr | length > 1 else 0 }}'
     qd_pll: '{{ qd_plr[-1:] if qd_plr | length > 1 else '''' }}'
 - variables:
@@ -3942,8 +4047,8 @@ actions:
     qd_still: '{{ w_only_m | select(''is_state'', ''on'') | list | count > 0 }}'
     qd_qv: '{{ qd_qr }}'
 - variables:
-    qd_o: '{{ ''i'' if qd_c288 else (qd_q[0] if qd_quiet else ''-'') }}'
-    qd_lvl: '{{ (''High'' if (qd_sleepy or qd_pll == ''H'') else ''Medium'') if qd_c288 else ((''High'' if (qd_sleepy and qd_still) else ''Low'') if qd_qv else {''H'': ''High'', ''M'': ''Medium''}.get(qd_q[1], ''Medium'' if qd_he else ''Low'')) }}'
+    qd_o: '{{ ''i'' if qd_c288 else (qd_q[0] if qd_quiet else (''c'' if qd_syn else ''-'')) }}'
+    qd_lvl: '{{ (''High'' if (qd_sleepy or qd_pll == ''H'') else ''Medium'') if qd_c288 else ((''High'' if (qd_sleepy and qd_still) else ''Low'') if qd_qv else {''H'': ''High'', ''M'': ''Medium''}.get(qd_q[1], ''Medium'' if (qd_he or cp_he_on) else ''Low'')) }}'   # rev 48.4 C-a (Human entry half): as the Master's qd_lvl, the parent's Human entry counts as this area's own where the Master tests its own
     qd_qn: '{{ qd_q[2] == ''1'' and not qd_c288 }}'
     qd_q5: '{{ ((qd_sx.get(''q'', '''') | string) ~ ''-----'')[4:5] }}'   # fix 4 (S1): 1 = a story through a G that is not Human only, started on the beyond side (b), read ENDED IN P: a new arrival
     qd_win: '{{ qd_sleepy and qd_reg and states(confidence_select) == ''Low'' }}'   # fix 4 (S1): the sleeper window is running (or has just run out)
@@ -3952,7 +4057,8 @@ actions:
     qd_wcall: '{{ qd_win and qd_rc and qd_o in [''i'', ''x''] and not qd_arr and not qd_still and not qd_he and qd_lvl == ''Low'' }}'   # fix 4b: only when the read leaves the area at Low (a read that raises, e.g. iH after an outer press, asks no call)
     qd_qh: '{{ qd_q[3] == ''1'' and qd_q[0] == ''x'' }}'
 - variables:
-    qd_a: '{{ qd_o == ''i'' and not qd_reg }}'
+    qd_cskip: '{{ cp_unreg and qd_quiet and qd_o == ''i'' and not qd_reg and qd_lvl == ''Low'' and not qd_he and not qd_c288 }}'   # rev 48.4 C-b: a story of Low level here, parent unregistered with Human entry off, does nothing
+    qd_a: '{{ qd_o == ''i'' and not qd_reg and not qd_cskip }}'
     qd_raise: '{{ qd_o == ''i'' and qd_reg }}'
     qd_b: '{{ qd_o == ''i'' and qd_mark and not qd_qr }}'
     qd_drop: '{{ qd_o == ''i'' and qd_mark and qd_qn }}'
@@ -3964,15 +4070,34 @@ actions:
     qd_pm: '{{ qd_o == ''c'' and child_slots | count == 1 }}'
     qd_d: '{{ qd_o == ''x'' and not qd_flag and qd_reg }}'
     qd_heoff: '{{ (qd_o == ''x'' and qd_qh and qd_he) or (qd_he and ((qd_o == ''x'' and not qd_flag and qd_reg) or (qd_qv and qd_reg))) }}'
-    qd_e: '{{ qd_quiet and not qd_reg and qd_o != ''i'' }}'
+    qd_e: '{{ qd_quiet and not qd_reg and (qd_o != ''i'' or qd_cskip) }}'
     qd_pk: '{{ qd_quiet and qd_reg and qd_mark and (qd_o != ''i'' or qd_qr) }}'
     qd_rp: '{{ qd_quiet and qd_reg and qd_mark and qd_flag and qd_o == ''c'' and not qd_sleepy and not qd_hold }}'
+    qd_dp: '{{ child_own and not qd_sleepy and qd_reg and not qd_flag and not qd_hold and ((qd_quiet and qd_o == ''c'' and not qd_mark) or qd_foff) }}'   # rev 48.4 P-d: nobody in P, into the child, the child''s own Concierge has not turned the flag on: MAY BE EMPTY, the courtesy call, no validated-exit Low (D-PRN-299)
 - variables:
     qd_night: '{{ (qd_d or qd_qv) and qd_sleepy and not qd_still and not qd_win }}'   # fix 3b: the start of the sleeper window (not the night watch any more)
     qd_nkst: '{{ (qd_d or qd_qv) and qd_sleepy and qd_still }}'
-    qd_dec: '{{ qd_quiet and (qd_o == ''i'' or qd_d or qd_c or qd_heoff or qd_e or qd_pk or qd_rp) }}'
-    qd_call: '{{ (''p'' if ((qd_d and not qd_sleepy) or qd_wcall) else '''') ~ (''t'' if (qd_e and
+    qd_dec: '{{ (qd_quiet or qd_syn) and (qd_o == ''i'' or qd_d or qd_c or qd_heoff or qd_e or qd_pk or qd_rp or qd_dp) }}'
+    qd_call: '{{ (''p'' if ((qd_d and not qd_sleepy) or qd_wcall or qd_dp) else '''') ~ (''t'' if (qd_e and
       qd_he and qd_lf) else '''') }}'
+- alias: 'rev 48.4 (P-c): the child''s own Concierge turned In the child on while P''s own courtesy call was asking: the call ends (nobody in P, a child holds the suite); the quiet rule 3.3 c below puts P EMPTY on. Nothing registers P'
+  if:
+  - condition: template
+    value_template: '{{ qd_fon }}'
+  then:
+  - action: timer.cancel
+    target:
+      entity_id: !input courtesy_timer
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''cc'', ''cs'']) | list) | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'IN THE CHILD ON (rev 48.4, P-c): the child''s own Concierge turned the flag on during P''s courtesy call: the call ends and P EMPTY follows (3.3 c); P is not registered by this'
+      entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 2: (a) someone in P and P unregistered:
     registered at the level of the story that put them there; someone in P and registered:
     raised to that level'
@@ -3997,7 +4122,7 @@ actions:
       name: '{{ log_name }}'
       message: 'QUIET (rev 48, Part 3.3 a): {{ ("a person''s action in P after the last G (" ~ qd_pll ~ ", " ~ (qd_plt | timestamp_custom("%H:%M:%S")) ~ "; was read as an exit): someone in P, no courtesy call, no validated-exit Low (D-PRN-288)") if qd_c288 else ("BOTH read at an exit transition: the validated-exit Low, an earlier High is not kept (D-PRN-311, D-PRN-285)" if qd_qv else "someone in P") }}: {{ ''registered at '' ~
         qd_lvl if qd_a else (''lowered to '' ~ qd_lvl if qd_qv else ''kept, raised to '' ~ qd_lvl ~ '' if lower'') }}; level
-        now {{ states(confidence_select) }}{{ ''; Human entry is on: a registration or keep is at least Medium (rev 47.1, D-PRN-299)'' if (qd_he and not qd_qv) else '''' }}'
+        now {{ states(confidence_select) }}{{ ''; Human entry is on: a registration or keep is at least Medium (rev 47.1, D-PRN-299)'' if ((qd_he or cp_he_on) and not qd_qv) else '''' }}'
       entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 3: (b) someone in P and P EMPTY on:
     P EMPTY off (the pause ends). A newcomer confirmed in P from beyond drops the
@@ -4050,7 +4175,7 @@ actions:
     exit through the Human only G''s transition turns Human entry off (2.2)'
   if:
   - condition: template
-    value_template: '{{ qd_d or qd_heoff }}'
+    value_template: '{{ qd_d or qd_heoff or qd_dp }}'
   then:
   - alias: 'rev 48 (D-PRN-311, R4), fix 3b: a validated exit (EXITED P, or UNCLEAR with nobody in W) writes Low DIRECT at the quiet read, an ordinary sensor held or new is no proof; under Sleepytime the fixed sleeper window of proof_watch_min then runs at Low (THE WATCH), unless a still zone is reporting: then High (nk) and no window'
     if:
@@ -4081,7 +4206,7 @@ actions:
       name: '{{ log_name }}'
       message: 'QUIET (rev 44, Part 3.3 d): {{ (''nobody in P, no child flag: MAY
         BE EMPTY; '' ~ (''Sleepytime is on: '' ~ (''a still zone is reporting: the level is written High (nk), no window'' if qd_still else ((''the running sleeper window is kept, not restarted; it ends '' ~ ((''at '' ~ as_local(as_datetime(state_attr(quiet_timer, ''finishes_at''))).strftime(''%-I:%M:%S %p'')) if state_attr(quiet_timer, ''finishes_at'') else ''when its timer finishes'') ~ '' (ordinary sensors are no proof)'') if qd_win else (''the sleeper window starts ('' ~ proof_watch_min ~ '' min, ordinary sensors are no proof)''))) if qd_sleepy else ''the courtesy call follows'') ~ (''; the level is written Low (a validated exit, rev 48, D-PRN-311)'' if not (qd_sleepy and qd_still) else '''')) if qd_d else
-        (''BOTH at an exit transition (Low, see above)'' if qd_qv else ''an exit with a child flag held (no checkout path)'') }}{{ ''; Human entry
+        (''BOTH at an exit transition (Low, see above)'' if qd_qv else ("nobody in P and the child''s own Concierge has not turned In the child on" ~ ('' (it went off while P EMPTY was on)'' if qd_foff else '''') ~ '': MAY BE EMPTY, the courtesy call follows; no validated-exit Low, going into a child is not an exit (rev 48.4, P-d, D-PRN-299)'' if qd_dp else ''an exit with a child flag held (no checkout path)'')) }}{{ ''; Human entry
         off (a validated exit, rev 48: the Human entry Medium floor no longer applies)'' if qd_heoff
         else '''' }}'
       entity_id: '{{ occupancy_helper }}'
@@ -4121,7 +4246,7 @@ actions:
     night watch, the manual dark and the call request follow the decision'
   if:
   - condition: template
-    value_template: '{{ qd_quiet }}'
+    value_template: '{{ qd_quiet or qd_syn }}'
   then:
   - action: input_text.set_value
     target:
@@ -4149,7 +4274,7 @@ actions:
         Human entry {{ qd_he }}, Sleepytime {{ qd_sleepy }}{{ ''; an M sensor held
         on keeps someone in P (3.4): no P EMPTY, no checkout path'' if (qd_hold and
         qd_o == ''c'') else '''' }}{{ ''; the night watch ends'' if qd_nwend
-        else '''' }}{{ ''; a new arrival from beyond in the sleeper window: a fresh window of '' ~ proof_watch_min ~ '' min (fix 4, S1, Dion (b))'' if qd_arr else '''' }}{{ ''; the sleeper window ran out while the story was open: this read does not restart it, the call p follows (fix 4, S1)'' if qd_wcall else '''' }}{{ ''; P EMPTY follows (3.3 c)'' if qd_c else '''' }}{{ ''; courtesy
+        else '''' }}{{ ''; a new arrival from beyond in the sleeper window: a fresh window of '' ~ proof_watch_min ~ '' min (fix 4, S1, Dion (b))'' if qd_arr else '''' }}{{ ''; the sleeper window ran out while the story was open: this read does not restart it, the call p follows (fix 4, S1)'' if qd_wcall else '''' }}{{ ''; P EMPTY follows (3.3 c)'' if qd_c else '''' }}{{ ''; rev 48.4 C-b: the parent area is unregistered with Human entry off, a story of Low level does nothing: not registered, P is quiet'' if qd_cskip else '''' }}{{ ''; courtesy
         call '' ~ qd_call if qd_call | length > 0 else '''' }}'
       entity_id: '{{ occupancy_helper }}'
 - alias: 'N1 (rev 44) THE PAUSE (Part 3.5), part 1: P EMPTY goes on at quiet (3.3
@@ -4495,7 +4620,7 @@ actions:
       and ''p'' not in wt_cc) or (wt_wk2 and wt_reg and wt_lvl in [''Low'', ''Medium'',
       ''High''] and not wt_mark and not wt_nw and ''p'' not in wt_cc) }}'
     wt_want_n: '{{ wt_reg and wt_nw and not wt_mark and ''n'' not in wt_cc }}'
-    wt_want_c: '{{ wt_flag and ''c'' not in wt_cc }}'
+    wt_want_c: '{{ wt_flag and ''c'' not in wt_cc and not child_own }}'
     wt_dur_p: '{% set m = (watch_after_wake_min | int(20)) if wt_wk2 else ((proof_watch_min if (sleepy and wt_lvl == ''Low'') else (watch_medium_min
       if wt_lvl == ''Medium'' else watch_low_min)) | int(5)) %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
     wt_dur_n: '{% set m = proof_watch_min | int(30) %}{{ ''%02d:%02d:00'' | format(m
@@ -4538,47 +4663,6 @@ actions:
         entity_id: !input quiet_timer
       data:
         duration: '{{ wt_dur_p }}'
-  - alias: The night watch starts at the night limit and waits during the countdown
-      hold modes (D-MSTR-145)
-    conditions:
-    - condition: template
-      value_template: '{{ wt_want_n and wt_q == ''idle'' }}'
-    sequence:
-    - action: timer.start
-      target:
-        entity_id: !input quiet_timer
-      data:
-        duration: '{{ wt_dur_n }}'
-    - if:
-      - condition: template
-        value_template: '{{ mode_now in hold_modes }}'
-      then:
-      - action: timer.pause
-        target:
-          entity_id: !input quiet_timer
-    - action: logbook.log
-      data:
-        name: '{{ log_name }}'
-        message: 'THE NIGHT WATCH (rev 44, Part 4.1): {{ watch_night_min }} min{{
-          '', waiting while '' ~ mode_now ~ '' lasts'' if mode_now in hold_modes else
-          '''' }}'
-        entity_id: '{{ occupancy_helper }}'
-  - alias: The night watch resumes when the countdown hold modes end
-    conditions:
-    - condition: template
-      value_template: '{{ wt_want_n and wt_q == ''paused'' and ev_id == ''mode_change''
-        and trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state
-        in hold_modes and trigger.to_state.state not in hold_modes }}'
-    sequence:
-    - action: timer.start
-      target:
-        entity_id: !input quiet_timer
-    - action: logbook.log
-      data:
-        name: '{{ log_name }}'
-        message: 'THE NIGHT WATCH (rev 44): {{ trigger.to_state.state }} began; the
-          night watch runs again'
-        entity_id: '{{ occupancy_helper }}'
   - alias: 'No watch is wanted (High, P EMPTY, checked out) and none is being asked
       about: P''s watch stops'
     conditions:
