@@ -26,7 +26,9 @@ blueprint:
     bedtime, the area''s nap timer runs, and when it ends the area''s regular alarm
     runs; the wake time is never touched. Revision 1.4 (2026-12-14): requests run
     side by side (mode parallel), so a nap''s alarm, which the desk waits on, never
-    holds up another request. Exact sentences are matched before the conversation
+    holds up another request. Revision 1.5 (2026-12-14): "cancel the nap" also turns
+    Sleepytime off, as "I''m up" does, so the room goes back to how it was before the
+    nap. Exact sentences are matched before the conversation
     agent sees anything. Every sentence list is an input with a default. History: the
     commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -227,8 +229,8 @@ blueprint:
               multiple: true
         nap_cancel_phrases:
           name: Cancel the nap
-          description: Said in the room. Cancels the area's nap timer; Sleepytime is
-            left as it is.
+          description: Said in the room. Cancels the area's nap timer and turns
+            Sleepytime off through the writer script, as "I'm up" does.
           default:
           - (cancel | stop | end) [the | my] nap [timer]
           selector:
@@ -315,6 +317,7 @@ variables:
   alarm_sw: '{{ item.get(''alarm_switch'', '''') or '''' }}'
   alarm_off: '{{ (alarm_sw | length) > 0 and is_state(alarm_sw, ''off'') }}'
   nap_timer: '{{ item.get(''nap_timer'', '''') or '''' }}'
+  nap_running: '{{ (nap_timer | length) > 0 and states(nap_timer) in [''active'', ''paused''] }}'
   nap_done: '{{ trigger.id == ''nap_end'' and trigger.from_state is not none and trigger.from_state.attributes.finishes_at is defined and as_datetime(trigger.from_state.attributes.finishes_at) <= now() + timedelta(seconds=3) }}'
   nap_min: |-
     {%- set tl = (trigger.slots | default({}, true)).get('nap_len', '') -%}
@@ -558,11 +561,24 @@ actions:
         - set_conversation_response: '{{ place_say }} has no nap timer.'
       - conditions:
         - condition: template
-          value_template: '{{ states(nap_timer) in [''active'', ''paused''] }}'
+          value_template: '{{ nap_running }}'
         sequence:
         - action: timer.cancel
           target:
             entity_id: '{{ nap_timer }}'
+        - if:
+          - condition: template
+            value_template: '{{ sleepy }}'
+          then:
+          - alias: Sleepytime off through the one writer script, as "I'm up" does (rev 1.5)
+            action: '{{ writer }}'
+            data:
+              area: '{{ request.area }}'
+              sleepytime_helper: '{{ helper }}'
+              state: 'off'
+              source: '{{ request.source }}'
+              via: '{{ request.via }}'
+              requested_by: '{{ request.requested_by }}'
         - set_conversation_response: Nap canceled.
       default:
       - set_conversation_response: No nap is running.
@@ -669,5 +685,5 @@ actions:
         Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge
         ({%- if family == 'sleepy' -%}{{ 'already on, nothing sent' if sleepy else request.source ~ ' request sent' ~ (' through ' ~ bedtime if (request.source == 'local' and bedtime.startswith('script.')) else '') }}
         {%- elif family == 'wake_set' -%}{{ ('wake time set to ' ~ wake_hm ~ (', alarm armed' if alarm_off else '')) if ((wake_helper | length) > 0 and (wake_hm | length) == 5) else 'wake time not set (no helper or time not understood)' }}{{ ('; Sleepytime ' ~ request.source ~ ' request sent') if sleep_now else '' }}
-        {%- elif family == 'nap' -%}{{ ('nap timer ended, ran ' ~ (alarm_sw or 'no alarm')) if trigger.id == 'nap_end' else (('nap ' ~ ('canceled' if states(nap_timer) == 'idle' else 'not running')) if trigger.id == 'nap_cancel' else (('nap of ' ~ nap_min ~ ' minutes, waking at ' ~ nap_say) if (nap_timer | length) > 0 and (nap_min | int(0)) >= 1 and (nap_min | int(0)) <= (nap_max | int(240)) else 'nap not started (no timer or length not understood)')) }}
+        {%- elif family == 'nap' -%}{{ ('nap timer ended, ran ' ~ (alarm_sw or 'no alarm')) if trigger.id == 'nap_end' else ((('nap canceled' ~ ('; Sleepytime ' ~ request.source ~ ' off request sent' if sleepy else '')) if nap_running else 'no nap running, nothing changed') if trigger.id == 'nap_cancel' else (('nap of ' ~ nap_min ~ ' minutes, waking at ' ~ nap_say) if (nap_timer | length) > 0 and (nap_min | int(0)) >= 1 and (nap_min | int(0)) <= (nap_max | int(240)) else 'nap not started (no timer or length not understood)')) }}
         {%- else -%}asked the wake time; the helper reads {{ states(wake_helper) if wake_helper else 'none' }}{{ ', alarm off' if alarm_off else '' }}{%- endif -%}).
