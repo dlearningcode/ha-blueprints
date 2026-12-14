@@ -16,7 +16,12 @@ blueprint:
     runs that script instead of the writer alone, so the room goes dark as it does at
     the bedside button. Revision 1.0 (2026-12-13, NS-238 stage 1): the
     Sleepytime on family only. Revision 1.1 (2026-12-13): the optional bedtime script
-    per area. Exact sentences are matched before the conversation
+    per area. Revision 1.2 (2026-12-13): two wake families. Setting the wake time ("wake
+    me at 6:20", "I''m going to sleep, wake me at 6:20", "wake Talon at 6", "set the
+    alarm for 6:20") writes the area''s wake time helper, which keeps that time until
+    another is given, and turns the area''s alarm on; asking it ("when''s the alarm set
+    for?", "what time does the alarm go off tomorrow?") reads the helper back. Naps
+    are not part of this family. Exact sentences are matched before the conversation
     agent sees anything. Every sentence list is an input with a default. History: the
     commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -40,8 +45,11 @@ blueprint:
             with the fields source, via and requested_by, and only for a request said
             in the room). Example: - ha_area: bedroom / area_key: bedroom /
             sleepytime_helper: input_boolean.bedroom_sleepytime / name: Bedroom /
-            bedtime_script: script.bedroom_bedtime. An area that is not in the list is
-            not served.'
+            bedtime_script: script.bedroom_bedtime. Optional, for the wake families:
+            wake_time_helper (a time-only input_datetime that holds the area''s wake
+            time; the area''s alarm reads it) and alarm_switch (the automation or
+            switch that arms the area''s alarm; turned on when a wake time is set). An
+            area that is not in the list is not served.'
           default: []
           selector:
             object: {}
@@ -122,6 +130,54 @@ blueprint:
             text:
               multiline: false
               multiple: true
+        wake_set_phrases:
+          name: Set the wake time
+          description: 'Each sentence needs the slot {wake_time} (the time as spoken:
+            "6:20", "six twenty", "half past six", "5:45 in the morning"; no am or pm
+            means am for 1 to 11). The optional slot {who} is "me" or an area''s name
+            ("Talon", "the master bedroom"); with no {who}, or "me", the area is the
+            satellite''s own. The time stays in the area''s wake time helper until
+            another is given.'
+          default:
+          - wake {who} [up] at {wake_time}
+          - set [the | my] alarm (for | to | at) {wake_time}
+          - set [the | my] alarm in [the] {who} (for | to | at) {wake_time}
+          - (change | move) [the | my] alarm to {wake_time}
+          - set [the | my] (wake up | wakeup) time (for | to | at) {wake_time}
+          - set {wake_time} as my [default] (wake up | wakeup) time
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        sleep_wake_phrases:
+          name: Sleepytime on and set the wake time, in one sentence
+          description: 'Said in the room only (the satellite''s own area). Each sentence
+            needs the slot {wake_time}. Sleepytime goes on as for the Sleepytime on
+            family (the bedtime script where the area has one), then the wake time is
+            set.'
+          default:
+          - (i'm | i am) (going to | gonna) [go to] (sleep | bed) [now] [and] wake me [up] at {wake_time}
+          - (i'm | i am) closing my eyes [and] wake me [up] at {wake_time}
+          - good night [and] wake me [up] at {wake_time}
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        wake_query_phrases:
+          name: Ask the wake time
+          description: 'Answers with the time in the area''s wake time helper, and says
+            so when the area''s alarm is off. The optional slot {who} names another
+            area.'
+          default:
+          - (when's | when is | what time is) [the | my] alarm [set] [for]
+          - what's [the | my] alarm set (for | to)
+          - (what time | when) does [the | my] alarm go off [tomorrow]
+          - (what time | when) (do | does | will) {who} wake up [tomorrow]
+          - (when's | when is | what time is) the alarm [set] [for] in [the] {who}
+          selector:
+            text:
+              multiline: false
+              multiple: true
 mode: queued
 max: !input max_runs
 variables:
@@ -135,11 +191,13 @@ variables:
     {%- set a = area_id(trigger.device_id) if trigger.device_id else none -%}
     {%- if not a and trigger.satellite_id -%}{%- set a = area_id(trigger.satellite_id) -%}{%- endif -%}
     {{- a or '' -}}
+  family: '{{ ''wake_set'' if trigger.id in [''wake_set'', ''sleep_wake''] else (''wake_query'' if trigger.id == ''wake_query'' else ''sleepy'') }}'
   spoken: |-
-    {%- if trigger.id == 'sleepy_on_named' -%}
-    {%- set sp = (trigger.slots.area | default('', true) | string | replace('’', "'") | trim) -%}
+    {%- set sl = trigger.slots | default({}, true) -%}
+    {%- set sp = (sl.get('area', '') or sl.get('who', '') or '') | string | replace('’', "'") | replace('?', '') | replace('.', '') | replace(',', '') | trim -%}
+    {%- set sp = sp | regex_replace('(?i)(\\s+(up|tomorrow))+$', '') | trim -%}
     {{- sp[4:] | trim if sp | lower | truncate(4, true, '') == 'the ' else sp -}}
-    {%- endif -%}
+  is_named: '{{ (spoken | length) > 0 and (spoken | lower) not in [''me'', ''us'', ''i'', ''myself'', ''my''] }}'
   named_ha: |-
     {%- macro norm(s) -%}
     {%- set ns = namespace(t=(s | string | lower | trim), done=false) -%}
@@ -151,7 +209,7 @@ variables:
     {%- endfor -%}
     {{- ns.t -}}
     {%- endmacro -%}
-    {%- if trigger.id == 'sleepy_on_named' -%}
+    {%- if is_named -%}
     {%- set want = norm(spoken) -%}
     {%- set ns = namespace(hit='') -%}
     {%- if want != '' -%}
@@ -168,7 +226,7 @@ variables:
     {%- endif -%}
     {{- ns.hit -}}
     {%- endif -%}
-  target_ha: '{{ named_ha if trigger.id == ''sleepy_on_named'' else sat_area }}'
+  target_ha: '{{ named_ha if is_named else sat_area }}'
   idx: |-
     {%- set ns = namespace(i=-1) -%}
     {%- for it in areas_cfg -%}
@@ -184,10 +242,63 @@ variables:
     {%- set raw = raw if raw is string else (raw | join(',')) -%}
     {{- (raw.split(',') | first | trim) or area_name(item.get('ha_area', '')) or area_key -}}
   sleepy: '{{ (helper | length) > 0 and is_state(helper, ''on'') }}'
+  sleep_now: '{{ trigger.id == ''sleep_wake'' and (helper | length) > 0 and not sleepy }}'
+  wake_helper: '{{ item.get(''wake_time_helper'', '''') or '''' }}'
+  alarm_sw: '{{ item.get(''alarm_switch'', '''') or '''' }}'
+  alarm_off: '{{ (alarm_sw | length) > 0 and is_state(alarm_sw, ''off'') }}'
+  wake_hm: |-
+    {%- set tw = (trigger.slots | default({}, true)).get('wake_time', '') -%}
+    {%- set raw0 = (tw | default('', true) | string | lower) -%}
+    {%- set raw = raw0 | replace('a.m.', ' am') | replace('p.m.', ' pm') | replace('a. m.', ' am') | replace('p. m.', ' pm') | replace('’', "'") -%}
+    {%- set raw = raw | replace(',', ' ') | replace('?', ' ') | replace('!', ' ') | replace('-', ' ') -%}
+    {%- set raw = raw | regex_replace('(\\d)\\.(\\d)', '\\1:\\2') | replace('.', ' ') -%}
+    {%- set raw = raw | regex_replace('(\\d)(am|pm)', '\\1 \\2') -%}
+    {%- set ns = namespace(sfx='', h=-1, m=0, words=[]) -%}
+    {%- set pad = ' ' ~ raw ~ ' ' -%}
+    {%- if pad is search(' am ') or 'in the morning' in raw -%}{%- set ns.sfx = 'am' -%}
+    {%- elif pad is search(' pm ') or 'in the evening' in raw or 'in the afternoon' in raw or 'tonight' in raw -%}{%- set ns.sfx = 'pm' -%}{%- endif -%}
+    {%- set clean = raw | regex_replace("\\b(am|pm|in the morning|in the evening|in the afternoon|tonight|tomorrow|from now on|please|o'clock|oclock|o clock|again)\\b", ' ') | regex_replace('\\s+', ' ') | trim -%}
+    {%- set d = clean | regex_findall('^(\\d{1,2})(?::|\\s)?(\\d{2})?$') -%}
+    {%- set d4 = clean | regex_findall('^(\\d{1,2})(\\d{2})$') -%}
+    {%- if d | count > 0 -%}
+    {%- set ns.h = d[0][0] | int -%}{%- set ns.m = (d[0][1] or '0') | int -%}
+    {%- elif d4 | count > 0 -%}
+    {%- set ns.h = d4[0][0] | int -%}{%- set ns.m = d4[0][1] | int -%}
+    {%- else -%}
+    {%- set nums = {'zero':0,'oh':0,'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10,'eleven':11,'twelve':12,'thirteen':13,'fourteen':14,'fifteen':15,'sixteen':16,'seventeen':17,'eighteen':18,'nineteen':19,'twenty':20,'thirty':30,'forty':40,'fifty':50} -%}
+    {%- set t = clean.split(' ') -%}
+    {%- if clean == 'noon' -%}{%- set ns.h = 12 -%}{%- set ns.sfx = 'pm' -%}
+    {%- elif clean == 'midnight' -%}{%- set ns.h = 0 -%}{%- set ns.sfx = 'x' -%}
+    {%- elif t | count == 3 and t[0] in ['half', 'quarter'] and t[1] in ['past', 'after', 'to', 'til', 'till'] and (t[2] in nums or t[2] is match('^\\d{1,2}$')) -%}
+    {%- set hh = nums[t[2]] if t[2] in nums else t[2] | int -%}
+    {%- if t[1] in ['past', 'after'] -%}{%- set ns.h = hh -%}{%- set ns.m = 30 if t[0] == 'half' else 15 -%}
+    {%- elif t[0] == 'quarter' -%}{%- set ns.h = (hh - 1) if hh > 1 else 12 -%}{%- set ns.m = 45 -%}{%- endif -%}
+    {%- elif t | count >= 1 and t[0] in nums and nums[t[0]] >= 1 and nums[t[0]] <= 12 -%}
+    {%- set ns.h = nums[t[0]] -%}{%- set ns.m = 0 -%}{%- set ns.words = t[1:] -%}
+    {%- set ok = namespace(v=true) -%}
+    {%- for w in ns.words -%}{%- if w in nums -%}{%- set ns.m = ns.m + nums[w] -%}{%- else -%}{%- set ok.v = false -%}{%- endif -%}{%- endfor -%}
+    {%- if not ok.v -%}{%- set ns.h = -1 -%}{%- endif -%}
+    {%- endif -%}
+    {%- endif -%}
+    {%- if ns.h >= 0 and ns.h <= 23 and ns.m >= 0 and ns.m <= 59 -%}
+    {%- set hh = ns.h -%}
+    {%- if ns.sfx == 'am' and hh == 12 -%}{%- set hh = 0 -%}{%- elif ns.sfx == 'pm' and hh < 12 -%}{%- set hh = hh + 12 -%}{%- endif -%}
+    {{- '%02d:%02d' | format(hh, ns.m) -}}
+    {%- endif -%}
+  wake_say: |-
+    {%- if (wake_hm | length) == 5 -%}{%- set h = wake_hm[:2] | int -%}{%- set m = wake_hm[3:] | int -%}
+    {{- ((h % 12) or 12) ~ ((':%02d' | format(m)) if m else '') ~ (' AM' if h < 12 else ' PM') -}}
+    {%- endif -%}
+  now_say: |-
+    {%- set v = states(wake_helper) if (wake_helper | length) > 0 else '' -%}
+    {%- if v is match('^\\d{2}:\\d{2}') -%}{%- set h = v[:2] | int -%}{%- set m = v[3:5] | int -%}
+    {{- ((h % 12) or 12) ~ ((':%02d' | format(m)) if m else '') ~ (' AM' if h < 12 else ' PM') -}}
+    {%- endif -%}
+  place_say: '{{ (''This room'' if not is_named else (area_title if "''s" in area_title else ''The '' ~ area_title)) }}'
 conditions:
 - alias: 'Stay silent only in a quiet area (an unserved satellite whose area another automation still answers for), unless an area was named'
   condition: template
-  value_template: '{{ trigger.id == ''sleepy_on_named'' or idx >= 0 or sat_area not in ([quiet_cfg] if quiet_cfg is string else (quiet_cfg or [])) }}'
+  value_template: '{{ is_named or idx >= 0 or trigger.id != ''sleepy_on_local'' or sat_area not in ([quiet_cfg] if quiet_cfg is string else (quiet_cfg or [])) }}'
 triggers:
 - trigger: conversation
   command: !input sleepy_on_local_phrases
@@ -195,6 +306,15 @@ triggers:
 - trigger: conversation
   command: !input sleepy_on_named_phrases
   id: sleepy_on_named
+- trigger: conversation
+  command: !input wake_set_phrases
+  id: wake_set
+- trigger: conversation
+  command: !input sleep_wake_phrases
+  id: sleep_wake
+- trigger: conversation
+  command: !input wake_query_phrases
+  id: wake_query
 actions:
 - alias: One request shape for every family (the shape the Concierge integration will take over)
   variables:
@@ -206,7 +326,7 @@ actions:
       via: voice
       requested_by: 'Voice Front Desk heard: {{ heard }} on {{ sat_ref }}'
 - choose:
-  - alias: Sleepytime on, an area that is not on the Concierge yet (named, or the satellite's own area outside the list and not quiet)
+  - alias: An area that is not on the Concierge yet (named, or the satellite's own area outside the list and not quiet)
     conditions:
     - condition: template
       value_template: '{{ idx < 0 }}'
@@ -219,11 +339,80 @@ actions:
         - set_conversation_response: The {{ area_name(named_ha) or spoken }} isn't on the Concierge yet.
       - conditions:
         - condition: template
-          value_template: '{{ trigger.id == ''sleepy_on_local'' }}'
+          value_template: '{{ not is_named }}'
         sequence:
         - set_conversation_response: This area isn't on the Concierge yet.
       default:
       - set_conversation_response: I don't know an area called {{ spoken }}.
+  - alias: Ask the wake time (rev 1.2)
+    conditions:
+    - condition: template
+      value_template: '{{ family == ''wake_query'' }}'
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (now_say | length) == 0 }}'
+        sequence:
+        - set_conversation_response: '{{ place_say }} has no alarm.'
+      default:
+      - set_conversation_response: '{{ (''The alarm is set for '' if not is_named else ''The alarm in '' ~ (area_title if "''s" in area_title else ''the '' ~ area_title) ~ '' is set for '') ~ now_say ~ ('', but the alarm is off.'' if alarm_off else ''.'') }}'
+  - alias: Set the wake time; the time stays until another is given (rev 1.2, D-PRN-341)
+    conditions:
+    - condition: template
+      value_template: '{{ family == ''wake_set'' }}'
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ sleep_now }}'
+      then:
+      - alias: Sleepytime on first, as the Sleepytime on family does (said in the room)
+        choose:
+        - conditions:
+          - condition: template
+            value_template: '{{ bedtime.startswith(''script.'') }}'
+          sequence:
+          - action: '{{ bedtime }}'
+            data:
+              source: '{{ request.source }}'
+              via: '{{ request.via }}'
+              requested_by: '{{ request.requested_by }}'
+        default:
+        - action: '{{ writer }}'
+          data:
+            area: '{{ request.area }}'
+            sleepytime_helper: '{{ helper }}'
+            state: 'on'
+            source: '{{ request.source }}'
+            via: '{{ request.via }}'
+            requested_by: '{{ request.requested_by }}'
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (wake_helper | length) == 0 }}'
+        sequence:
+        - set_conversation_response: '{{ ''Good night. '' if sleep_now else '''' }}{{ place_say }} has no alarm.'
+      - conditions:
+        - condition: template
+          value_template: '{{ (wake_hm | length) != 5 }}'
+        sequence:
+        - set_conversation_response: '{{ ''Good night. '' if sleep_now else '''' }}I didn''t catch the time.'
+      default:
+      - alias: The time goes into the area's wake time helper and stays there
+        action: input_datetime.set_datetime
+        target:
+          entity_id: '{{ wake_helper }}'
+        data:
+          time: '{{ wake_hm }}:00'
+      - if:
+        - condition: template
+          value_template: '{{ alarm_off }}'
+        then:
+        - alias: Arm the area's alarm
+          action: homeassistant.turn_on
+          target:
+            entity_id: '{{ alarm_sw }}'
+      - set_conversation_response: '{{ ''Good night. '' if sleep_now else '''' }}Waking {{ ''you'' if request.source == ''local'' else (area_title if "''s" in area_title else ''the '' ~ area_title) }} at {{ wake_say }}.'
   - alias: Sleepytime on, already on
     conditions:
     - condition: template
@@ -264,10 +453,14 @@ actions:
       set_conversation_response: Sleepytime is on in {{ area_title if "'s" in area_title else 'the ' ~ area_title }}.
 - if:
   - condition: template
-    value_template: '{{ idx >= 0 and (helper | length) > 0 }}'
+    value_template: '{{ idx >= 0 and ((helper | length) > 0 or (wake_helper | length) > 0) }}'
   then:
   - action: logbook.log
     data:
       name: '{{ log_name }}'
-      entity_id: '{{ helper }}'
-      message: 'Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge ({{ ''already on, nothing sent'' if sleepy else request.source ~ '' request sent'' ~ ('' through '' ~ bedtime if (request.source == ''local'' and bedtime.startswith(''script.'')) else '''') }}).'
+      entity_id: '{{ helper if (family == ''sleepy'' or (wake_helper | length) == 0) else wake_helper }}'
+      message: >-
+        Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge
+        ({%- if family == 'sleepy' -%}{{ 'already on, nothing sent' if sleepy else request.source ~ ' request sent' ~ (' through ' ~ bedtime if (request.source == 'local' and bedtime.startswith('script.')) else '') }}
+        {%- elif family == 'wake_set' -%}{{ ('wake time set to ' ~ wake_hm ~ (', alarm armed' if alarm_off else '')) if ((wake_helper | length) > 0 and (wake_hm | length) == 5) else 'wake time not set (no helper or time not understood)' }}{{ ('; Sleepytime ' ~ request.source ~ ' request sent') if sleep_now else '' }}
+        {%- else -%}asked the wake time; the helper reads {{ states(wake_helper) if wake_helper else 'none' }}{{ ', alarm off' if alarm_off else '' }}{%- endif -%}).
