@@ -1,0 +1,251 @@
+blueprint:
+  name: Voice Front Desk
+  description: 'A Concierge add-on. One house-wide instance answers spoken house-level
+    requests for many areas. Stage 1 has one family: Sleepytime on ("I''m going to
+    bed", "I''m closing my eyes", "turn on Sleepytime", the bare word, and the named
+    form "Sleepytime in the bedroom"). Nothing spoken here writes a device or a helper
+    itself: the request goes to the one Sleepytime writer script (source local when
+    said to the area''s own satellite, source remote when said on another satellite
+    that names the area; via voice), which tells the area''s Occupancy Concierge
+    (area_occupancy_command, kind sleepytime) and then sets the helper. It reads the
+    Areas list (below), the satellite that heard the sentence and its Home Assistant
+    area, and the Sleepytime helper. A sentence heard on a satellite whose area is
+    not in the list, with no area named, gets "This area isn''t on the Concierge yet.",
+    except in a Quiet area, where this instance stays silent so another automation
+    answers. Revision 1.0 (2026-12-13, NS-238 stage 1): the
+    Sleepytime on family only. Exact sentences are matched before the conversation
+    agent sees anything. Every sentence list is an input with a default. History: the
+    commits of dlearningcode/ha-blueprints.'
+  domain: automation
+  author: Dion (built by Claude)
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    desk_setup:
+      name: Front desk
+      icon: mdi:desk
+      input:
+        areas:
+          name: Areas served
+          description: 'A YAML list, one item per area this desk serves. Each item has
+            ha_area (the Home Assistant area id), area_key (the key that area''s Occupancy
+            Concierge listens for), sleepytime_helper (the area''s Sleepytime input_boolean)
+            and, optional, name (the spoken name or names, comma-separated, for the
+            named sentences; the first is used in answers). Example: - ha_area: bedroom
+            / area_key: bedroom / sleepytime_helper: input_boolean.bedroom_sleepytime
+            / name: Bedroom. An area that is not in the list is not served.'
+          default: []
+          selector:
+            object: {}
+        sleepytime_writer:
+          name: Sleepytime writer script
+          description: The one script that writes an area's Sleepytime (fields area,
+            sleepytime_helper, state, source, via, requested_by). It fires the Concierge
+            command, then sets the helper.
+          default: script.area_sleepytime_set
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
+        quiet_areas:
+          name: Quiet areas
+          description: Areas where another automation still answers these sentences
+            (an area not yet on the Concierge that has its own Sleepytime voice
+            automation). Said on a satellite there, this desk stays silent so that
+            automation answers. Said on a satellite in any other area not in the Areas
+            list, the desk answers that the area is not on the Concierge yet.
+          default: []
+          selector:
+            area:
+              multiple: true
+        log_name:
+          name: Log name
+          default: Voice Front Desk
+          selector:
+            text:
+              multiline: false
+              multiple: false
+        max_runs:
+          name: Queued runs (max)
+          description: How many spoken requests may wait in the queue.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 50
+              mode: box
+    phrases:
+      name: Phrases
+      icon: mdi:account-voice
+      collapsed: true
+      input:
+        sleepy_on_local_phrases:
+          name: Sleepytime on, said in the room (the satellite's own area)
+          description: 'Lower case, no punctuation except apostrophes. Heard on a
+            satellite whose area is in the Areas list: source local. Heard in a
+            quiet area: ignored. Heard anywhere else: the desk answers that the area is
+            not on the Concierge yet.'
+          default:
+          - (i'm | i am) (going to | gonna) sleep [now]
+          - (i'm | i am) (going to | gonna) [go to] bed
+          - (i'm | i am) (going to | gonna) take a nap
+          - (i'm | i am) taking a nap
+          - (i'm | i am) closing my eyes
+          - (turn on | start) (sleepytime | sleepy time)
+          - (sleepytime | sleepy time)
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        sleepy_on_named_phrases:
+          name: Sleepytime on, naming an area
+          description: 'Each sentence needs the slot {area}. The words said for {area}
+            are matched against the Home Assistant area name and the optional spoken
+            name in the Areas list (case-insensitive, a leading "the" and a trailing
+            "''s room", "''s bedroom", " room" or " bedroom" are ignored). Said on
+            the named area''s own satellite: source local; on any other satellite:
+            source remote.'
+          default:
+          - (turn on | start) (sleepytime | sleepy time) in [the] {area}
+          - (sleepytime | sleepy time) in [the] {area}
+          selector:
+            text:
+              multiline: false
+              multiple: true
+mode: queued
+max: !input max_runs
+variables:
+  areas_cfg: !input areas
+  writer: !input sleepytime_writer
+  log_name: !input log_name
+  quiet_cfg: !input quiet_areas
+  heard: '{{ trigger.sentence | default('''') }}'
+  sat_ref: '{{ trigger.satellite_id | default(trigger.device_id, true) | default('''', true) }}'
+  sat_area: |-
+    {%- set a = area_id(trigger.device_id) if trigger.device_id else none -%}
+    {%- if not a and trigger.satellite_id -%}{%- set a = area_id(trigger.satellite_id) -%}{%- endif -%}
+    {{- a or '' -}}
+  spoken: |-
+    {%- if trigger.id == 'sleepy_on_named' -%}
+    {%- set sp = (trigger.slots.area | default('', true) | string | replace('’', "'") | trim) -%}
+    {{- sp[4:] | trim if sp | lower | truncate(4, true, '') == 'the ' else sp -}}
+    {%- endif -%}
+  named_ha: |-
+    {%- macro norm(s) -%}
+    {%- set ns = namespace(t=(s | string | lower | trim), done=false) -%}
+    {%- if ns.t.startswith('the ') -%}{%- set ns.t = (ns.t[4:] | trim) -%}{%- endif -%}
+    {%- for suf in ["'s bedroom", "'s room", " bedroom", " room", "'s"] -%}
+    {%- if not ns.done and ns.t.endswith(suf) and (ns.t | length) > (suf | length) -%}
+    {%- set ns.t = (ns.t[:(ns.t | length) - (suf | length)] | trim) -%}{%- set ns.done = true -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {{- ns.t -}}
+    {%- endmacro -%}
+    {%- if trigger.id == 'sleepy_on_named' -%}
+    {%- set want = norm(spoken) -%}
+    {%- set ns = namespace(hit='') -%}
+    {%- if want != '' -%}
+    {%- for it in areas_cfg -%}
+    {%- set raw = it.get('name', '') or '' -%}
+    {%- set raw = raw if raw is string else (raw | join(',')) -%}
+    {%- for nm in raw.split(',') -%}
+    {%- if (nm | trim) != '' and not ns.hit and norm(nm) == want -%}{%- set ns.hit = it.get('ha_area', '') -%}{%- endif -%}
+    {%- endfor -%}
+    {%- endfor -%}
+    {%- for a in areas() -%}
+    {%- if not ns.hit and norm(area_name(a)) == want -%}{%- set ns.hit = a -%}{%- endif -%}
+    {%- endfor -%}
+    {%- endif -%}
+    {{- ns.hit -}}
+    {%- endif -%}
+  target_ha: '{{ named_ha if trigger.id == ''sleepy_on_named'' else sat_area }}'
+  idx: |-
+    {%- set ns = namespace(i=-1) -%}
+    {%- for it in areas_cfg -%}
+    {%- if ns.i < 0 and (target_ha | length) > 0 and it.get('ha_area', '') == target_ha -%}{%- set ns.i = loop.index0 -%}{%- endif -%}
+    {%- endfor -%}
+    {{- ns.i -}}
+  item: '{{ areas_cfg[idx] if idx >= 0 else {} }}'
+  area_key: '{{ item.get(''area_key'', '''') }}'
+  helper: '{{ item.get(''sleepytime_helper'', '''') }}'
+  area_title: |-
+    {%- set raw = item.get('name', '') or '' -%}
+    {%- set raw = raw if raw is string else (raw | join(',')) -%}
+    {{- (raw.split(',') | first | trim) or area_name(item.get('ha_area', '')) or area_key -}}
+  sleepy: '{{ (helper | length) > 0 and is_state(helper, ''on'') }}'
+conditions:
+- alias: 'Stay silent only in a quiet area (an unserved satellite whose area another automation still answers for), unless an area was named'
+  condition: template
+  value_template: '{{ trigger.id == ''sleepy_on_named'' or idx >= 0 or sat_area not in ([quiet_cfg] if quiet_cfg is string else (quiet_cfg or [])) }}'
+triggers:
+- trigger: conversation
+  command: !input sleepy_on_local_phrases
+  id: sleepy_on_local
+- trigger: conversation
+  command: !input sleepy_on_named_phrases
+  id: sleepy_on_named
+actions:
+- alias: One request shape for every family (the shape the Concierge integration will take over)
+  variables:
+    request:
+      area: '{{ area_key }}'
+      kind: sleepytime
+      state: 'on'
+      source: '{{ ''local'' if (sat_area | length) > 0 and target_ha == sat_area else ''remote'' }}'
+      via: voice
+      requested_by: 'Voice Front Desk heard: {{ heard }} on {{ sat_ref }}'
+- choose:
+  - alias: Sleepytime on, an area that is not on the Concierge yet (named, or the satellite's own area outside the list and not quiet)
+    conditions:
+    - condition: template
+      value_template: '{{ idx < 0 }}'
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (named_ha | length) > 0 }}'
+        sequence:
+        - set_conversation_response: The {{ area_name(named_ha) or spoken }} isn't on the Concierge yet.
+      - conditions:
+        - condition: template
+          value_template: '{{ trigger.id == ''sleepy_on_local'' }}'
+        sequence:
+        - set_conversation_response: This area isn't on the Concierge yet.
+      default:
+      - set_conversation_response: I don't know an area called {{ spoken }}.
+  - alias: Sleepytime on, already on
+    conditions:
+    - condition: template
+      value_template: '{{ sleepy }}'
+    sequence:
+    - set_conversation_response: Sleepytime is already on.
+  default:
+  - alias: Sleepytime on through the one writer script (source local or remote, via voice)
+    action: '{{ writer }}'
+    data:
+      area: '{{ request.area }}'
+      sleepytime_helper: '{{ helper }}'
+      state: '{{ request.state }}'
+      source: '{{ request.source }}'
+      via: '{{ request.via }}'
+      requested_by: '{{ request.requested_by }}'
+  - choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ request.source == ''local'' }}'
+      sequence:
+      - set_conversation_response: Good night.
+    default:
+    - alias: Said from outside the area, so no good night (the speaker is not the one going to sleep); no "the" before a possessive name
+      set_conversation_response: Sleepytime is on in {{ area_title if "'s" in area_title else 'the ' ~ area_title }}.
+- if:
+  - condition: template
+    value_template: '{{ idx >= 0 and (helper | length) > 0 }}'
+  then:
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      entity_id: '{{ helper }}'
+      message: 'Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge ({{ ''already on, nothing sent'' if sleepy else request.source ~ '' request sent'' }}).'

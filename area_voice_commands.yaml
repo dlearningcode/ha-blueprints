@@ -10,7 +10,9 @@ blueprint:
     the Concierge announces the end). 6 resume auto lighting (resume_auto). 7 register or
     check out this room (register, checkout; "this room" by default, plus any sentences
     you add for the area''s own name, said to its own satellite). Revision 48 (2026-12-03, NS-231): one event for every
-    kind with source and via. Revision 48.2 (2026-12-09, NS-251): wording only (the
+    kind with source and via. Revision 48.3 (2026-12-14, NS-238): new input Sleepytime on family
+    on or off (default on, so nothing changes); an area whose Sleepytime-on sentences are
+    answered by the Voice Front Desk turns it off. Revision 48.2 (2026-12-09, NS-251): wording only (the
     Concierge). Exact sentences are matched before the conversation agent
     sees anything; commands said to any other satellite are ignored by this instance.
     Every phrase list is an input with a default. History: the commits of dlearningcode/ha-blueprints.'
@@ -126,6 +128,15 @@ blueprint:
             text:
               multiline: false
               multiple: true
+        sleepy_on_enabled:
+          name: Sleepytime on family on or off (rev 48.3)
+          description: 'On (the default) = the bare word works in this instance. Off
+            = this instance ignores the Sleepytime-on sentences, for example because
+            the Voice Front Desk answers them. The phrase list below must still
+            hold at least one sentence (Home Assistant refuses an empty list).'
+          default: true
+          selector:
+            boolean: {}
         sleepy_on_phrases:
           name: Sleepytime on family (the bare word, rev 48)
           description: 'The bare word said to the room''s own satellite is a local Sleepytime-on:
@@ -185,6 +196,8 @@ blueprint:
               multiple: true
 mode: queued
 max: 5
+trigger_variables:
+  sleepy_on_enabled_t: !input sleepy_on_enabled
 variables:
   area_key: !input area_key
   log_name: !input log_name
@@ -210,6 +223,7 @@ triggers:
 - trigger: conversation
   command: !input sleepy_on_phrases
   id: sleepy_on
+  enabled: '{{ sleepy_on_enabled_t }}'
 - trigger: conversation
   command: !input sleepy_off_phrases
   id: sleepy_off
