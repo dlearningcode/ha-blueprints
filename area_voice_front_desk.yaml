@@ -12,8 +12,11 @@ blueprint:
     area, and the Sleepytime helper. A sentence heard on a satellite whose area is
     not in the list, with no area named, gets "This area isn''t on the Concierge yet.",
     except in a Quiet area, where this instance stays silent so another automation
-    answers. Revision 1.0 (2026-12-13, NS-238 stage 1): the
-    Sleepytime on family only. Exact sentences are matched before the conversation
+    answers. Said in the room, an area that names a bedtime script in the Areas list
+    runs that script instead of the writer alone, so the room goes dark as it does at
+    the bedside button. Revision 1.0 (2026-12-13, NS-238 stage 1): the
+    Sleepytime on family only. Revision 1.1 (2026-12-13): the optional bedtime script
+    per area. Exact sentences are matched before the conversation
     agent sees anything. Every sentence list is an input with a default. History: the
     commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -31,9 +34,14 @@ blueprint:
             ha_area (the Home Assistant area id), area_key (the key that area''s Occupancy
             Concierge listens for), sleepytime_helper (the area''s Sleepytime input_boolean)
             and, optional, name (the spoken name or names, comma-separated, for the
-            named sentences; the first is used in answers). Example: - ha_area: bedroom
-            / area_key: bedroom / sleepytime_helper: input_boolean.bedroom_sleepytime
-            / name: Bedroom. An area that is not in the list is not served.'
+            named sentences; the first is used in answers) and, optional, bedtime_script
+            (a script that runs the area''s whole bedtime: lights off and anything
+            else, setting Sleepytime through the writer script itself; it is called
+            with the fields source, via and requested_by, and only for a request said
+            in the room). Example: - ha_area: bedroom / area_key: bedroom /
+            sleepytime_helper: input_boolean.bedroom_sleepytime / name: Bedroom /
+            bedtime_script: script.bedroom_bedtime. An area that is not in the list is
+            not served.'
           default: []
           selector:
             object: {}
@@ -170,6 +178,7 @@ variables:
   item: '{{ areas_cfg[idx] if idx >= 0 else {} }}'
   area_key: '{{ item.get(''area_key'', '''') }}'
   helper: '{{ item.get(''sleepytime_helper'', '''') }}'
+  bedtime: '{{ item.get(''bedtime_script'', '''') or '''' }}'
   area_title: |-
     {%- set raw = item.get('name', '') or '' -%}
     {%- set raw = raw if raw is string else (raw | join(',')) -%}
@@ -222,15 +231,28 @@ actions:
     sequence:
     - set_conversation_response: Sleepytime is already on.
   default:
-  - alias: Sleepytime on through the one writer script (source local or remote, via voice)
-    action: '{{ writer }}'
-    data:
-      area: '{{ request.area }}'
-      sleepytime_helper: '{{ helper }}'
-      state: '{{ request.state }}'
-      source: '{{ request.source }}'
-      via: '{{ request.via }}'
-      requested_by: '{{ request.requested_by }}'
+  - choose:
+    - alias: Said in the room, and the area has a bedtime script (rev 1.1)
+      conditions:
+      - condition: template
+        value_template: '{{ request.source == ''local'' and bedtime.startswith(''script.'') }}'
+      sequence:
+      - alias: The area's whole bedtime (it sets Sleepytime through the writer script itself)
+        action: '{{ bedtime }}'
+        data:
+          source: '{{ request.source }}'
+          via: '{{ request.via }}'
+          requested_by: '{{ request.requested_by }}'
+    default:
+    - alias: Sleepytime on through the one writer script (source local or remote, via voice)
+      action: '{{ writer }}'
+      data:
+        area: '{{ request.area }}'
+        sleepytime_helper: '{{ helper }}'
+        state: '{{ request.state }}'
+        source: '{{ request.source }}'
+        via: '{{ request.via }}'
+        requested_by: '{{ request.requested_by }}'
   - choose:
     - conditions:
       - condition: template
@@ -248,4 +270,4 @@ actions:
     data:
       name: '{{ log_name }}'
       entity_id: '{{ helper }}'
-      message: 'Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge ({{ ''already on, nothing sent'' if sleepy else request.source ~ '' request sent'' }}).'
+      message: 'Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge ({{ ''already on, nothing sent'' if sleepy else request.source ~ '' request sent'' ~ ('' through '' ~ bedtime if (request.source == ''local'' and bedtime.startswith(''script.'')) else '''') }}).'
