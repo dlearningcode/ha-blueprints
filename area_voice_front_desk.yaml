@@ -21,7 +21,10 @@ blueprint:
     alarm for 6:20") writes the area''s wake time helper, which keeps that time until
     another is given, and turns the area''s alarm on; asking it ("when''s the alarm set
     for?", "what time does the alarm go off tomorrow?") reads the helper back. Naps
-    are not part of this family. Exact sentences are matched before the conversation
+    are not part of this family. Revision 1.3 (2026-12-14): naps ("wake me in 20
+    minutes", "I''m taking a 20 minute nap", "cancel the nap"): Sleepytime on as at
+    bedtime, the area''s nap timer runs, and when it ends the area''s regular alarm
+    runs; the wake time is never touched. Exact sentences are matched before the conversation
     agent sees anything. Every sentence list is an input with a default. History: the
     commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -48,7 +51,9 @@ blueprint:
             bedtime_script: script.bedroom_bedtime. Optional, for the wake families:
             wake_time_helper (a time-only input_datetime that holds the area''s wake
             time; the area''s alarm reads it) and alarm_switch (the automation or
-            switch that arms the area''s alarm; turned on when a wake time is set). An
+            switch that arms the area''s alarm; turned on when a wake time is set). Optional,
+            for naps: nap_timer (a timer helper; list it under Nap timers too); when
+            it ends, the area''s alarm_switch automation runs (conditions skipped). An
             area that is not in the list is not served.'
           default: []
           selector:
@@ -91,6 +96,25 @@ blueprint:
             number:
               min: 1
               max: 50
+              mode: box
+        nap_timers:
+          name: Nap timers
+          description: Every nap_timer named in the Areas list. When one of them ends
+            on its own (not canceled), the desk runs that area's alarm. Leave empty for
+            no naps.
+          default: []
+          selector:
+            entity:
+              domain:
+              - timer
+              multiple: true
+        nap_max_minutes:
+          name: Longest nap (minutes)
+          default: 240
+          selector:
+            number:
+              min: 1
+              max: 720
               mode: box
     phrases:
       name: Phrases
@@ -178,8 +202,41 @@ blueprint:
             text:
               multiline: false
               multiple: true
+        nap_set_phrases:
+          name: Start a nap
+          description: 'Said in the room only. Each sentence needs the slot {nap_len}
+            (the length as spoken: "20 minutes", "twenty minutes", "an hour and a
+            half", "1:30", "half an hour"). Sleepytime goes on as for the Sleepytime on
+            family (the bedtime script where the area has one) and the area''s nap
+            timer starts; a nap already running starts over with the new length.'
+          default:
+          - wake me [up] in {nap_len}
+          - (i'm | i am) taking a {nap_len} nap
+          - (i'm | i am) (going to | gonna) take a {nap_len} nap
+          - (i'm | i am) (taking | going to take | gonna take) a nap for {nap_len}
+          - (i'm | i am) (going to | gonna) (nap | sleep) for {nap_len}
+          - (i'm | i am) (going to | gonna) [go to] sleep [now] [and] wake me [up] in {nap_len}
+          - (start | set) a {nap_len} nap
+          - nap for {nap_len}
+          selector:
+            text:
+              multiline: false
+              multiple: true
+        nap_cancel_phrases:
+          name: Cancel the nap
+          description: Said in the room. Cancels the area's nap timer; Sleepytime is
+            left as it is.
+          default:
+          - (cancel | stop | end) [the | my] nap [timer]
+          selector:
+            text:
+              multiline: false
+              multiple: true
 mode: queued
 max: !input max_runs
+trigger_variables:
+  nap_timers_in: !input nap_timers
+  nap_on: '{{ (nap_timers_in | count) > 0 }}'
 variables:
   areas_cfg: !input areas
   writer: !input sleepytime_writer
@@ -191,7 +248,15 @@ variables:
     {%- set a = area_id(trigger.device_id) if trigger.device_id else none -%}
     {%- if not a and trigger.satellite_id -%}{%- set a = area_id(trigger.satellite_id) -%}{%- endif -%}
     {{- a or '' -}}
-  family: '{{ ''wake_set'' if trigger.id in [''wake_set'', ''sleep_wake''] else (''wake_query'' if trigger.id == ''wake_query'' else ''sleepy'') }}'
+  family: '{{ ''wake_set'' if trigger.id in [''wake_set'', ''sleep_wake''] else (''wake_query'' if trigger.id == ''wake_query'' else (''nap'' if trigger.id in [''nap_set'', ''nap_cancel'', ''nap_end''] else ''sleepy'')) }}'
+  nap_max: !input nap_max_minutes
+  nap_ent: '{{ trigger.entity_id if trigger.id == ''nap_end'' else '''' }}'
+  timer_ha: |-
+    {%- set ns = namespace(hit='') -%}
+    {%- for it in areas_cfg -%}
+    {%- if not ns.hit and (nap_ent | length) > 0 and (it.get('nap_timer', '') or '') == nap_ent -%}{%- set ns.hit = it.get('ha_area', '') -%}{%- endif -%}
+    {%- endfor -%}
+    {{- ns.hit -}}
   spoken: |-
     {%- set sl = trigger.slots | default({}, true) -%}
     {%- set sp = (sl.get('area', '') or sl.get('who', '') or '') | string | replace('’', "'") | replace('?', '') | replace('.', '') | replace(',', '') | trim -%}
@@ -226,7 +291,7 @@ variables:
     {%- endif -%}
     {{- ns.hit -}}
     {%- endif -%}
-  target_ha: '{{ named_ha if is_named else sat_area }}'
+  target_ha: '{{ timer_ha if trigger.id == ''nap_end'' else (named_ha if is_named else sat_area) }}'
   idx: |-
     {%- set ns = namespace(i=-1) -%}
     {%- for it in areas_cfg -%}
@@ -246,6 +311,41 @@ variables:
   wake_helper: '{{ item.get(''wake_time_helper'', '''') or '''' }}'
   alarm_sw: '{{ item.get(''alarm_switch'', '''') or '''' }}'
   alarm_off: '{{ (alarm_sw | length) > 0 and is_state(alarm_sw, ''off'') }}'
+  nap_timer: '{{ item.get(''nap_timer'', '''') or '''' }}'
+  nap_done: '{{ trigger.id == ''nap_end'' and trigger.from_state is not none and trigger.from_state.attributes.finishes_at is defined and as_datetime(trigger.from_state.attributes.finishes_at) <= now() + timedelta(seconds=3) }}'
+  nap_min: |-
+    {%- set tl = (trigger.slots | default({}, true)).get('nap_len', '') -%}
+    {%- set raw = (tl | default('', true) | string | lower) | replace('’', "'") | replace('-', ' ') | replace(',', ' ') | replace('?', ' ') | replace('!', ' ') -%}
+    {%- set raw = raw | regex_replace('(\\d)\\.(\\d)', '\\1DOT\\2') | replace('.', ' ') | replace('DOT', '.') -%}
+    {%- set raw = ' ' ~ (raw | regex_replace('(\\d)(minutes?|mins?|hours?|hrs?|h|m)\\b', '\\1 \\2') | regex_replace('\\s+', ' ') | trim) ~ ' ' -%}
+    {%- set raw = raw | regex_replace(' (a |an )?half (an |a )?hour ', ' 30 minutes ') | regex_replace(' (a )?quarter (of )?(an |a )?hour ', ' 15 minutes ') | regex_replace(' three quarters (of )?(an |a )?hour ', ' 45 minutes ') -%}
+    {%- set nums = {'a':1,'an':1,'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10,'eleven':11,'twelve':12,'thirteen':13,'fourteen':14,'fifteen':15,'sixteen':16,'seventeen':17,'eighteen':18,'nineteen':19,'twenty':20,'thirty':30,'forty':40,'fifty':50,'sixty':60,'ninety':90} -%}
+    {%- set ns = namespace(out=[], tens=false) -%}
+    {%- for w in raw.split() -%}
+    {%- if w in nums and ns.tens and nums[w] < 10 and w not in ['a', 'an'] -%}
+    {%- set ns.out = ns.out[:-1] + [((ns.out[-1] | int) + nums[w]) | string] -%}{%- set ns.tens = false -%}
+    {%- elif w in nums -%}
+    {%- set ns.out = ns.out + [nums[w] | string] -%}{%- set ns.tens = nums[w] in [20, 30, 40, 50] -%}
+    {%- else -%}
+    {%- set ns.out = ns.out + [w] -%}{%- set ns.tens = false -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {%- set t = ' ' ~ (ns.out | join(' ')) ~ ' ' -%}
+    {%- set c = t | regex_findall(' (\\d{1,2}):(\\d{2}) ') -%}
+    {%- set hh = t | regex_findall(' (\\d+) and 1 half (?:hours?|hrs?|h) ') -%}
+    {%- set h = t | regex_findall(' (\\d+(?:\\.\\d+)?) (?:hours?|hrs?|h) ') -%}
+    {%- set hx = t | regex_findall(' (?:hours?|hrs?|h) and 1 half ') -%}
+    {%- set m = t | regex_findall(' (\\d+) (?:minutes?|mins?|m) ') -%}
+    {%- set bare = t | regex_findall('^ (\\d+) $') -%}
+    {%- if c | count > 0 -%}{%- set total = (c[0][0] | int) * 60 + (c[0][1] | int) -%}
+    {%- elif hh | count > 0 -%}{%- set total = (hh[0] | int) * 60 + 30 + ((m[0] | int) if m | count > 0 else 0) -%}
+    {%- elif h | count > 0 or m | count > 0 -%}{%- set total = (((h[0] | float) * 60) if h | count > 0 else 0) + (30 if hx | count > 0 else 0) + ((m[0] | int) if m | count > 0 else 0) -%}
+    {%- elif bare | count > 0 -%}{%- set total = bare[0] | int -%}
+    {%- else -%}{%- set total = 0 -%}{%- endif -%}
+    {{- total | round(0) | int -}}
+  nap_say: |-
+    {%- set e = now() + timedelta(minutes=(nap_min | int(0))) -%}
+    {{- ((e.hour % 12) or 12) ~ ((':%02d' | format(e.minute)) if e.minute else '') ~ (' AM' if e.hour < 12 else ' PM') -}}
   wake_hm: |-
     {%- set tw = (trigger.slots | default({}, true)).get('wake_time', '') -%}
     {%- set raw0 = (tw | default('', true) | string | lower) -%}
@@ -296,6 +396,9 @@ variables:
     {%- endif -%}
   place_say: '{{ (''This room'' if not is_named else (area_title if "''s" in area_title else ''The '' ~ area_title)) }}'
 conditions:
+- alias: A timer change goes on only when it is a served area's nap timer that ended on its own (rev 1.3)
+  condition: template
+  value_template: '{{ trigger.id != ''nap_end'' or (idx >= 0 and nap_done) }}'
 - alias: 'Stay silent only in a quiet area (an unserved satellite whose area another automation still answers for), unless an area was named'
   condition: template
   value_template: '{{ is_named or idx >= 0 or trigger.id != ''sleepy_on_local'' or sat_area not in ([quiet_cfg] if quiet_cfg is string else (quiet_cfg or [])) }}'
@@ -315,6 +418,18 @@ triggers:
 - trigger: conversation
   command: !input wake_query_phrases
   id: wake_query
+- trigger: conversation
+  command: !input nap_set_phrases
+  id: nap_set
+- trigger: conversation
+  command: !input nap_cancel_phrases
+  id: nap_cancel
+- trigger: state
+  entity_id: !input nap_timers
+  from: active
+  to: idle
+  id: nap_end
+  enabled: '{{ nap_on }}'
 actions:
 - alias: One request shape for every family (the shape the Concierge integration will take over)
   variables:
@@ -413,6 +528,94 @@ actions:
           target:
             entity_id: '{{ alarm_sw }}'
       - set_conversation_response: '{{ ''Good night. '' if sleep_now else '''' }}Waking {{ ''you'' if request.source == ''local'' else (area_title if "''s" in area_title else ''the '' ~ area_title) }} at {{ wake_say }}.'
+  - alias: The nap timer ended on its own; the area's regular alarm runs, conditions skipped (rev 1.3)
+    conditions:
+    - condition: template
+      value_template: '{{ trigger.id == ''nap_end'' }}'
+    sequence:
+    - if:
+      - condition: template
+        value_template: '{{ alarm_sw.startswith(''automation.'') }}'
+      then:
+      - action: automation.trigger
+        target:
+          entity_id: '{{ alarm_sw }}'
+        data:
+          skip_condition: true
+  - alias: Cancel the nap (rev 1.3)
+    conditions:
+    - condition: template
+      value_template: '{{ trigger.id == ''nap_cancel'' }}'
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (nap_timer | length) == 0 }}'
+        sequence:
+        - set_conversation_response: '{{ place_say }} has no nap timer.'
+      - conditions:
+        - condition: template
+          value_template: '{{ states(nap_timer) in [''active'', ''paused''] }}'
+        sequence:
+        - action: timer.cancel
+          target:
+            entity_id: '{{ nap_timer }}'
+        - set_conversation_response: Nap canceled.
+      default:
+      - set_conversation_response: No nap is running.
+  - alias: Start a nap; the wake time is never touched (rev 1.3, D-PRN-341)
+    conditions:
+    - condition: template
+      value_template: '{{ trigger.id == ''nap_set'' }}'
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (nap_timer | length) == 0 }}'
+        sequence:
+        - set_conversation_response: '{{ place_say }} has no nap timer.'
+      - conditions:
+        - condition: template
+          value_template: '{{ (nap_min | int(0)) < 1 }}'
+        sequence:
+        - set_conversation_response: I didn't catch how long.
+      - conditions:
+        - condition: template
+          value_template: '{{ (nap_min | int(0)) > (nap_max | int(240)) }}'
+        sequence:
+        - set_conversation_response: That's longer than a nap.
+      default:
+      - alias: The nap timer starts (or starts over with the new length)
+        action: timer.start
+        target:
+          entity_id: '{{ nap_timer }}'
+        data:
+          duration: '{{ (nap_min | int) * 60 }}'
+      - if:
+        - condition: template
+          value_template: '{{ (helper | length) > 0 and not sleepy }}'
+        then:
+        - alias: Sleepytime on, as the Sleepytime on family does (said in the room)
+          choose:
+          - conditions:
+            - condition: template
+              value_template: '{{ bedtime.startswith(''script.'') }}'
+            sequence:
+            - action: '{{ bedtime }}'
+              data:
+                source: '{{ request.source }}'
+                via: '{{ request.via }}'
+                requested_by: '{{ request.requested_by }}'
+          default:
+          - action: '{{ writer }}'
+            data:
+              area: '{{ request.area }}'
+              sleepytime_helper: '{{ helper }}'
+              state: 'on'
+              source: '{{ request.source }}'
+              via: '{{ request.via }}'
+              requested_by: '{{ request.requested_by }}'
+      - set_conversation_response: Waking you at {{ nap_say }}.
   - alias: Sleepytime on, already on
     conditions:
     - condition: template
@@ -453,14 +656,15 @@ actions:
       set_conversation_response: Sleepytime is on in {{ area_title if "'s" in area_title else 'the ' ~ area_title }}.
 - if:
   - condition: template
-    value_template: '{{ idx >= 0 and ((helper | length) > 0 or (wake_helper | length) > 0) }}'
+    value_template: '{{ idx >= 0 and ((helper | length) > 0 or (wake_helper | length) > 0 or (nap_timer | length) > 0) }}'
   then:
   - action: logbook.log
     data:
       name: '{{ log_name }}'
-      entity_id: '{{ helper if (family == ''sleepy'' or (wake_helper | length) == 0) else wake_helper }}'
+      entity_id: '{{ (nap_timer if (nap_timer | length) > 0 else helper) if family == ''nap'' else (helper if (family == ''sleepy'' or (wake_helper | length) == 0) else wake_helper) }}'
       message: >-
         Heard "{{ heard }}" on {{ sat_ref }}: {{ trigger.id }} for the {{ area_key }} Occupancy Concierge
         ({%- if family == 'sleepy' -%}{{ 'already on, nothing sent' if sleepy else request.source ~ ' request sent' ~ (' through ' ~ bedtime if (request.source == 'local' and bedtime.startswith('script.')) else '') }}
         {%- elif family == 'wake_set' -%}{{ ('wake time set to ' ~ wake_hm ~ (', alarm armed' if alarm_off else '')) if ((wake_helper | length) > 0 and (wake_hm | length) == 5) else 'wake time not set (no helper or time not understood)' }}{{ ('; Sleepytime ' ~ request.source ~ ' request sent') if sleep_now else '' }}
+        {%- elif family == 'nap' -%}{{ ('nap timer ended, ran ' ~ (alarm_sw or 'no alarm')) if trigger.id == 'nap_end' else (('nap ' ~ ('canceled' if states(nap_timer) == 'idle' else 'not running')) if trigger.id == 'nap_cancel' else (('nap of ' ~ nap_min ~ ' minutes, waking at ' ~ nap_say) if (nap_timer | length) > 0 and (nap_min | int(0)) >= 1 and (nap_min | int(0)) <= (nap_max | int(240)) else 'nap not started (no timer or length not understood)')) }}
         {%- else -%}asked the wake time; the helper reads {{ states(wake_helper) if wake_helper else 'none' }}{{ ', alarm off' if alarm_off else '' }}{%- endif -%}).
