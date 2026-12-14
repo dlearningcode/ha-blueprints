@@ -30,7 +30,9 @@ blueprint:
     Sleepytime off, as "I''m up" does, so the room goes back to how it was before the
     nap. Revision 1.6 (2026-12-14): a nap may start while Sleepytime is already on (a
     snooze); "cancel the nap" turns Sleepytime off only when the nap turned it on, so
-    the room goes back to how it was before the nap. Exact sentences are matched before the conversation
+    the room goes back to how it was before the nap. Revision 1.7 (2026-12-14): a wake
+    time said with no AM or PM is the next time that clock reading comes around, so
+    a day sleeper''s "wake me at 5:30" said in the morning is 5:30 PM. Exact sentences are matched before the conversation
     agent sees anything. Every sentence list is an input with a default. History: the
     commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -174,8 +176,9 @@ blueprint:
         wake_set_phrases:
           name: Set the wake time
           description: 'Each sentence needs the slot {wake_time} (the time as spoken:
-            "6:20", "six twenty", "half past six", "5:45 in the morning"; no am or pm
-            means am for 1 to 11). The optional slot {who} is "me" or an area''s name
+            "6:20", "six twenty", "half past six", "5:45 in the morning"; with no am or pm
+            it is the next time that clock reading comes around: at 8 AM "5:30" is
+            5:30 PM, at 1 AM "6" is 6 AM). The optional slot {who} is "me" or an area''s name
             ("Talon", "the master bedroom"); with no {who}, or "me", the area is the
             satellite''s own. The time stays in the area''s wake time helper until
             another is given.'
@@ -403,7 +406,12 @@ variables:
     {%- endif -%}
     {%- if ns.h >= 0 and ns.h <= 23 and ns.m >= 0 and ns.m <= 59 -%}
     {%- set hh = ns.h -%}
-    {%- if ns.sfx == 'am' and hh == 12 -%}{%- set hh = 0 -%}{%- elif ns.sfx == 'pm' and hh < 12 -%}{%- set hh = hh + 12 -%}{%- endif -%}
+    {%- if ns.sfx == 'am' and hh == 12 -%}{%- set hh = 0 -%}{%- elif ns.sfx == 'pm' and hh < 12 -%}{%- set hh = hh + 12 -%}
+    {%- elif ns.sfx == '' and hh >= 1 and hh <= 12 -%}
+    {%- set a = hh % 12 -%}{%- set nowm = now().hour * 60 + now().minute -%}
+    {%- set da = ((a * 60 + ns.m) - nowm) % 1440 -%}{%- set dp = ((a * 60 + 720 + ns.m) - nowm) % 1440 -%}
+    {%- set hh = a if (da or 1440) <= (dp or 1440) else a + 12 -%}
+    {%- endif -%}
     {{- '%02d:%02d' | format(hh, ns.m) -}}
     {%- endif -%}
   wake_say: |-
