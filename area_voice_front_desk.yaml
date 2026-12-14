@@ -24,7 +24,9 @@ blueprint:
     are not part of this family. Revision 1.3 (2026-12-14): naps ("wake me in 20
     minutes", "I''m taking a 20 minute nap", "cancel the nap"): Sleepytime on as at
     bedtime, the area''s nap timer runs, and when it ends the area''s regular alarm
-    runs; the wake time is never touched. Exact sentences are matched before the conversation
+    runs; the wake time is never touched. Revision 1.4 (2026-12-14): requests run
+    side by side (mode parallel), so a nap''s alarm, which the desk waits on, never
+    holds up another request. Exact sentences are matched before the conversation
     agent sees anything. Every sentence list is an input with a default. History: the
     commits of dlearningcode/ha-blueprints.'
   domain: automation
@@ -89,9 +91,10 @@ blueprint:
               multiline: false
               multiple: false
         max_runs:
-          name: Queued runs (max)
-          description: How many spoken requests may wait in the queue.
-          default: 5
+          name: Runs at once (max)
+          description: How many requests (spoken, or a nap ending while its alarm runs)
+            may run at the same time.
+          default: 10
           selector:
             number:
               min: 1
@@ -232,7 +235,7 @@ blueprint:
             text:
               multiline: false
               multiple: true
-mode: queued
+mode: parallel
 max: !input max_runs
 trigger_variables:
   nap_timers_in: !input nap_timers
