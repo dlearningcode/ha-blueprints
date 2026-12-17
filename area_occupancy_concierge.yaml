@@ -11,6 +11,11 @@ blueprint:
     calls no light, switch, satellite or display action: the lighting and satellite
     hangers read the board and its events.
 
+    Revision 48.5 (2026-12-12, card NS-262): a light change whose context id contains
+    a marker of an automatic service (new input Context markers of automatic services,
+    default :al: for Adaptive Lighting) reads as Home Assistant (source auto), not
+    a hand press. With the list empty the area behaves as in 48.4.
+
     Revision 48.4 (2026-12-12, card NS-255, D-OFFC-054, D-PRN-330, D-PRN-331): a parent
     and a child that each have their own Concierge (new input Who writes In the child,
     and, in the child, Parent area (read only)); the inputs The night watch (min) and
@@ -954,6 +959,22 @@ blueprint:
               step: 1.0
               unit_of_measurement: s
               mode: box
+        service_context_markers:
+          name: Context markers of automatic services
+          description: 'A marker is a piece of text an integration writes into the
+            context ids of the changes it makes on its own (rev 48.5, NS-262). A light
+            change whose context id contains a listed marker is Home Assistant''s own
+            (source auto), not a hand press. '':al:'' is Adaptive Lighting''s marker
+            (its ids look like 01M9P1XQ3S:al:INQX:ntrv:4K). To find another service''s
+            marker, read the light''s state context id in Developer tools after the
+            service changes it. Services that send plain unmarked commands cannot
+            be recognized this way. Empty = no marker.'
+          default:
+          - ':al:'
+          selector:
+            text:
+              multiline: false
+              multiple: true
     board:
       name: Board (helpers)
       icon: mdi:clipboard-text
@@ -1280,6 +1301,7 @@ variables:
   last_action_helper: !input last_action_helper
   action_log_notify: !input action_log_notify
   voice_sats: !input voice_satellites
+  service_markers: !input service_context_markers
   sleep_from_light: !input sleep_from_light
   sleepytime_lights: !input sleepytime_lights
   light_night_modes: !input light_night_modes
@@ -1676,7 +1698,9 @@ actions:
       elif ctx_id | length > 11 and ctx_id[-12:] in voice_suffixes %}voice{% elif ctx_id
       | length > 0 and ((states.automation | selectattr(''context.id'', ''eq'', ctx_id) | list
       | count > 0) or (states.script | selectattr(''context.id'', ''eq'', ctx_id) | list
-      | count > 0)) %}auto{% else %}outside{% endif %}'
+      | count > 0)) %}auto{% elif ctx_id | length > 0 and (service_markers if service_markers
+      is iterable and service_markers is not string else []) | select(''string'') | reject(''eq'',
+      '''') | select(''in'', ctx_id) | list | count > 0 %}auto{% else %}outside{% endif %}'
 - alias: 'rev 48 (R-081, D-PRN-300 stand-in) a change with no context that returns a light to the state it had before Home Assistant''s last command to it, within the correction window of that command, is the device saying the command did not land: no person (ctx_corr). The state it leaves was entered at Lighting last set (within the report margin) and the change comes within the window after it'
   variables:
     ctx_corr: '{%- if ev_id in [''outer'', ''sl_change''] and trig_ent not in (outer_l + inner_l) and src == ''outside'' and trigger.to_state is not none and trigger.from_state is not none -%}{%- set h = ls_raw if ls_raw is string else (ls_raw | first | default('''')) -%}{%- set ls = (as_timestamp(states(h), 0) if h | length > 0 else 0) -%}{%- set d = trigger.to_state.last_changed.timestamp() - ls -%}{%- set e = (trigger.from_state.last_changed.timestamp() - ls) | abs -%}{{ ls > 0 and d >= 0 and d <= (correction_s | float(30)) and e <= (ls_margin_s | float(10)) }}{%- else -%}False{%- endif -%}'
