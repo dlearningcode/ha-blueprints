@@ -11,6 +11,43 @@ blueprint:
     calls no light, switch, satellite or display action: the lighting and satellite
     hangers read the board and its events.
 
+    Revision 48.6 (2026-12-17, card NS-258, D-PRN-332, D-PRN-341, D-PRN-346 to D-PRN-351):
+    Sleepytime starts and ends from settings (the Sleepytime section). The two mode
+    lists are renamed (Modes where turning the lights off starts Sleepytime, Modes
+    that start Sleepytime when they begin) and are empty by default; an empty list
+    turns that side off, so the switch Sleepytime from the area''s light is removed.
+    New inputs: Modes that end Sleepytime, a Schedule helper, start times and start
+    time helpers, a workday and a non-workday wake time each with its own alarm on/off
+    helper, a Workday sensor and the Sleepytime writer script. Every start and every
+    end goes through the writer with source system. An end needs only that Sleepytime
+    is on (the area may read empty): the Concierge writes its own declaration into
+    its story first, calls the writer, announces sleepytime_ended (source system, via
+    schedule, with the end kind) and E8 then applies the watch after the wake. A mode
+    end waits while today''s alarm is on and its time is still to come, and with a
+    Workday sensor set it counts on workdays only. The Concierge never turns an
+    alarm helper off. A declaration that arrives right after its own helper change
+    with the same context id is applied, not only logged (D-PRN-346). An arrival from
+    outside into an area that checked out with Sleepytime left on (the sleeper window
+    ran out and the dark call went unanswered; the checkout sets the marker ck in the
+    story, and any change of Sleepytime, on or off, clears it) ends Sleepytime through
+    the writer and the area gets lighting by mode (ruling of 2026-12-17, 10:45 AM
+    PST). A Sleepytime turned on from anywhere else while the area is empty is not an
+    arrival case: the entry stays dark and registers as before; a night trip is
+    unchanged. A mode end that waited for an armed alarm is not lost: it is recorded (marker mw in
+    the story, the waited mode''s place in the end list, cleared whenever Sleepytime changes; the owed end is
+    announced and named with that mode), and when that alarm is turned off
+    before its time, or its time comes while it is off, the owed end happens then, even
+    if the end mode has passed; a Sleepytime turned on after the mode began is never ended that way. The checkout
+    marker ck is also cleared when the area registers again (on workdays only when a Workday sensor is set). A mode
+    change from unavailable or unknown is not a mode beginning. The repair of a late
+    declaration (D-PRN-346) covers a system declaration; a late local or remote
+    declaration is already handled by the existing local-action path. The schedule
+    triggers are plain state triggers. min_version is raised to 2026.11.0: Home
+    Assistant renders a step''s templated enabled with the run''s variables only from
+    that version (the next-morning workday check uses it). With every
+    new input left empty and the two mode lists set to the modes the old switch used,
+    the area behaves as in 48.5.
+
     Revision 48.5 (2026-12-12, card NS-262): a light change whose context id contains
     a marker of an automatic service (new input Context markers of automatic services,
     default :al: for Adaptive Lighting) reads as Home Assistant (source auto), not
@@ -44,7 +81,7 @@ blueprint:
   domain: automation
   author: Dion (built by Claude)
   homeassistant:
-    min_version: 2025.1.0
+    min_version: 2026.11.0
   input:
     area:
       name: Area
@@ -90,18 +127,6 @@ blueprint:
       icon: mdi:sleep
       collapsed: true
       input:
-        sleep_from_light:
-          name: Sleepytime from the area's light
-          description: 'E13 (D-PRN-176). On: in a light-at-night mode, a Sleepytime
-            light turned off with no Home Assistant cause (Alexa, the vendor app,
-            a switch reporting its own change), or an outer OFF press, turns Sleepytime
-            on, while the area is registered or a transition is being read; turned
-            on the same way, Sleepytime off. When a protected mode begins, a registered
-            area with every Sleepytime light off goes into Sleepytime. Needs the Sleepytime
-            helper.'
-          default: false
-          selector:
-            boolean: {}
         sleepytime_lights:
           name: Sleepytime lights
           description: The area lights E13 watches (usually the same lights as the
@@ -114,13 +139,15 @@ blueprint:
               multiple: true
               reorder: false
         light_night_modes:
-          name: Light-at-night modes
-          description: House modes in which E13's act side counts.
-          default:
-          - Weekday Night
-          - Weekend Night
-          - Weekday Late
-          - Weekend Late
+          name: Modes where turning the lights off starts Sleepytime
+          description: 'E13 (D-PRN-176, D-PRN-180). In these modes, a Sleepytime light
+            turned off with no Home Assistant cause (Alexa, the vendor app, a switch
+            reporting its own change) or an outer OFF press turns Sleepytime on, while
+            the area is registered or a transition is being read; turned on the same
+            way, Sleepytime off. Empty (the default) = a light turned off never starts
+            Sleepytime. Needs the Sleepytime helper (rev 48.6: this list replaces the
+            switch Sleepytime from the area''s light).'
+          default: []
           selector:
             select:
               multiple: true
@@ -132,16 +159,16 @@ blueprint:
               - Weekend Late
               sort: false
         protected_modes:
-          name: Protected modes
-          description: 'E13 only (D-PRN-176; rev 43 NS-218 part 2). The modes whose
-            start E13''s state side reads: a registered area with every Sleepytime
-            light off goes into Sleepytime when one of them begins. It no longer holds
-            the Sleepytime countdown (E14).'
-          default:
-          - Weekday Late
-          - Weekend Late
-          - Weekday Early
-          - Weekend Early
+          name: Modes that start Sleepytime when they begin
+          description: 'When one of these modes begins, an area that is registered, not
+            stepped into its child, has at least one Sleepytime light and has every
+            Sleepytime light off goes into Sleepytime (through the Sleepytime writer,
+            source system). An empty room never does. If the condition fails nothing
+            happens and a log line says why. Empty (the default) = no mode starts
+            Sleepytime (rev 48.6: this list replaces the switch Sleepytime from the
+            area''s light; E13, D-PRN-176; it no longer holds the Sleepytime countdown).
+            A mode that is also in Modes that end Sleepytime acts as an end.'
+          default: []
           selector:
             select:
               multiple: true
@@ -152,6 +179,156 @@ blueprint:
               - Weekday Early
               - Weekend Early
               sort: false
+        end_modes:
+          name: Modes that end Sleepytime
+          description: 'When one of these modes begins and Sleepytime is on (even if
+            the area reads empty), Sleepytime ends through the Sleepytime writer (source
+            system, via schedule) and the Concierge announces sleepytime_ended. The end
+            waits while today''s alarm is on and its time is still to come (the alarm
+            ends it). With a Workday sensor set, a mode end counts on workdays only.
+            Empty (the default) = no mode ends Sleepytime. A mode that is also in
+            Modes that start Sleepytime when they begin acts as an end (rev 48.6, NS-258).'
+          default: []
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+              - Morning
+              - Weekday Early
+              - Weekend Early
+              sort: false
+        sleepytime_schedule:
+          name: Sleepytime schedule
+          description: 'Optional Schedule helper. When a block of the schedule starts,
+            Sleepytime starts (same condition as a mode start: registered, not stepped
+            into the child, every Sleepytime light off); when the block ends, Sleepytime
+            ends (same as any end). Empty = no schedule (rev 48.6, NS-258).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - schedule
+              multiple: false
+              reorder: false
+        start_time:
+          name: Start time
+          description: 'Sleepytime starts at this time of day (same condition as a mode
+            start). With a Workday sensor set it applies on nights before a workday
+            (the Workday integration checks the next morning) and the non-workday start
+            time below applies on nights before a non-workday. 00:00:00 = not set (use
+            a start time helper for a start at midnight). Rev 48.6, NS-258.'
+          default: '00:00:00'
+          selector:
+            time: {}
+        start_time_entity:
+          name: Start time helper
+          description: 'Optional input_datetime (time) that holds the start time instead
+            of a fixed time. A change of the helper moves the next start. Empty = none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_datetime
+              multiple: false
+              reorder: false
+        nonworkday_start_time:
+          name: Non-workday start time
+          description: 'Used on nights before a non-workday, only when a Workday sensor
+            is set. 00:00:00 = not set. Rev 48.6, NS-258.'
+          default: '00:00:00'
+          selector:
+            time: {}
+        nonworkday_start_time_entity:
+          name: Non-workday start time helper
+          description: 'Optional input_datetime (time) for the non-workday start time.
+            Empty = none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_datetime
+              multiple: false
+              reorder: false
+        workday_sensor:
+          name: Workday sensor
+          description: 'Optional binary_sensor of the Workday integration (on = a workday).
+            When set: the workday alarm applies on workdays and the non-workday alarm on
+            other days; a start time follows whether the next morning is a workday; mode
+            ends count on workdays only; mode starts are unchanged. Empty = the workday
+            alarm applies every day and there is no non-workday alarm. It must be the
+            Workday integration''s own sensor for today (offset 0): an offset sensor would
+            shift the next-morning check a second time (rev 48.6, NS-258).'
+          default: []
+          selector:
+            entity:
+              integration: workday
+              domain:
+              - binary_sensor
+              multiple: false
+              reorder: false
+        wake_time:
+          name: Workday wake time
+          description: 'The area''s own input_datetime (time). At this time, if the workday
+            alarm is on, Sleepytime ends (when it is on) and the area''s wake can run from
+            the announcement. A change of the helper moves the next wake at once. With no
+            Workday sensor set this alarm applies every day. Empty = no wake time (rev
+            48.6, NS-258).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_datetime
+              multiple: false
+              reorder: false
+        wake_on:
+          name: Workday alarm on
+          description: 'The area''s own on/off helper (input_boolean) that arms the workday
+            alarm. It stays as set: a wake does not turn it off, only a person does.
+            Empty = no alarm.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        nonworkday_wake_time:
+          name: Non-workday wake time
+          description: 'The area''s own input_datetime (time), used on non-workdays when
+            a Workday sensor is set. Empty = none.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_datetime
+              multiple: false
+              reorder: false
+        nonworkday_wake_on:
+          name: Non-workday alarm on
+          description: 'The area''s own on/off helper (input_boolean) that arms the
+            non-workday alarm. It stays as set. Empty = no alarm.'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        sleepytime_writer:
+          name: Sleepytime writer script
+          description: 'The one script that turns the Sleepytime helper on or off and
+            declares who did it (fields: area, sleepytime_helper, state, source, via,
+            requested_by). Every start and end the Concierge makes goes through it with
+            source system (the same pattern as the confidence rank guard and the
+            courtesy call scripts).'
+          default: script.area_sleepytime_set
+          selector:
+            entity:
+              domain:
+              - script
+              multiple: false
+              reorder: false
         front_desk_wake_actions:
           name: Front desk wake actions
           description: 'E14 / E7 (rev 43, NS-218 part 2, D-PRN-253). Run after the
@@ -1302,10 +1479,15 @@ variables:
   action_log_notify: !input action_log_notify
   voice_sats: !input voice_satellites
   service_markers: !input service_context_markers
-  sleep_from_light: !input sleep_from_light
   sleepytime_lights: !input sleepytime_lights
   light_night_modes: !input light_night_modes
   protected_modes: !input protected_modes
+  end_modes: !input end_modes
+  workday_raw: !input workday_sensor
+  wake_time_raw: !input wake_time
+  wake_on_raw: !input wake_on
+  nw_wake_time_raw: !input nonworkday_wake_time
+  nw_wake_on_raw: !input nonworkday_wake_on
   voice_log_entity: !input voice_log_entity
   m_sensors: !input m_sensors
   w_only_m: !input w_only_m
@@ -1376,6 +1558,11 @@ variables:
   - !input t4_child_limit
   sleepytime: '{{ sleepytime_raw if sleepytime_raw is string else (sleepytime_raw
     | first | default('''')) }}'
+  workday_sensor: '{{ workday_raw if workday_raw is string else (workday_raw | first | default('''')) }}'
+  wake_time_e: '{{ wake_time_raw if wake_time_raw is string else (wake_time_raw | first | default('''')) }}'
+  wake_on_e: '{{ wake_on_raw if wake_on_raw is string else (wake_on_raw | first | default('''')) }}'
+  nw_wake_time_e: '{{ nw_wake_time_raw if nw_wake_time_raw is string else (nw_wake_time_raw | first | default('''')) }}'
+  nw_wake_on_e: '{{ nw_wake_on_raw if nw_wake_on_raw is string else (nw_wake_on_raw | first | default('''')) }}'
   stepped_into_child: '{{ stepped_raw if stepped_raw is string else (stepped_raw |
     first | default('''')) }}'
   in_child_helper: '{{ in_child_raw if in_child_raw is string else (in_child_raw |
@@ -1388,6 +1575,14 @@ trigger_variables:
   child_mode_t: !input in_child_writer
   ha_area_t: !input ha_area
   area_key_t: !input area_key
+  start_time_t: !input start_time
+  start_time_h_t: !input start_time_entity
+  nw_start_time_t: !input nonworkday_start_time
+  nw_start_time_h_t: !input nonworkday_start_time_entity
+  wake_time_t: !input wake_time
+  nw_wake_time_t: !input nonworkday_wake_time
+  wake_on_t: !input wake_on
+  schedule_t: !input sleepytime_schedule
 triggers:
 - trigger: state
   entity_id: !input t1_g
@@ -1512,6 +1707,48 @@ triggers:
   from: 'on'
   to: 'off'
   id: sleep_off
+- trigger: time
+  at: !input start_time
+  id: start_at
+  enabled: '{{ start_time_t | string not in [''00:00:00'', ''''] }}'
+- trigger: time
+  at: !input start_time_entity
+  id: start_at_h
+  enabled: '{{ start_time_h_t | length > 0 }}'
+- trigger: time
+  at: !input nonworkday_start_time
+  id: start_at_nw
+  enabled: '{{ nw_start_time_t | string not in [''00:00:00'', ''''] }}'
+- trigger: time
+  at: !input nonworkday_start_time_entity
+  id: start_at_nw_h
+  enabled: '{{ nw_start_time_h_t | length > 0 }}'
+- trigger: time
+  at: !input wake_time
+  id: wake_at
+  enabled: '{{ wake_time_t | length > 0 }}'
+- trigger: time
+  at: !input nonworkday_wake_time
+  id: wake_at_nw
+  enabled: '{{ nw_wake_time_t | length > 0 }}'
+- trigger: state
+  entity_id: !input sleepytime_schedule
+  from: 'off'
+  to: 'on'
+  id: sched_on
+  enabled: '{{ schedule_t | length > 0 }}'
+- trigger: state
+  entity_id: !input sleepytime_schedule
+  from: 'on'
+  to: 'off'
+  id: sched_off
+  enabled: '{{ schedule_t | length > 0 }}'
+- trigger: state
+  entity_id: !input wake_on
+  from: 'on'
+  to: 'off'
+  id: alarm_off
+  enabled: '{{ wake_on_t | length > 0 }}'
 - trigger: homeassistant
   event: start
   id: ha_start
@@ -1603,13 +1840,23 @@ actions:
       slot_limit[i] | int(120) %}{% endif %}{% endfor %}{% set m = ns.m if ns.m >
       0 else 120 %}{{ ''%02d:%02d:00'' | format(m // 60, m % 60) }}'
     n1_keys: '{{ [''1'', ''2'', ''3'', ''4'', ''q'', ''md'', ''nw'', ''cc'', ''cs'',
-      ''mv'', ''pp'', ''nk'', ''lc'', ''ls'', ''ma'', ''r''] }}'
+      ''mv'', ''pp'', ''nk'', ''lc'', ''ls'', ''ma'', ''r'', ''ck'', ''mw''] }}'
     n1_vword: '{{ {''E'': ''ENDED IN P'', ''X'': ''EXITED P'', ''B'': ''BOTH'', ''K'':
       ''PEEK'', ''U'': ''UNCLEAR'', ''I'': ''INTO THE CHILD'', ''O'': ''OUT OF THE
       CHILD'', ''S'': ''STAYED IN THE CHILD'', ''Q'': ''PEEK AT THE CHILD'', ''Y'':
       ''STAYED IN THE CHILD'', ''M'': ''MAY BE EMPTY (UNCLEAR, nobody seen in W)'',
       ''P'': ''SOMEONE IN P (UNCLEAR, a P witness in W)'', ''N'': ''UNCLEAR (W cut
       by the next G at the same transition: the next story decides)''} }}'
+- alias: 'rev 48.6 (NS-258, r4) the checkout marker ck is cleared when the area registers again (any registration: the occupancy helper turns on), so a stale ck cannot end a later Sleepytime'
+  if:
+  - condition: template
+    value_template: '{% set p = states(transition_story) | from_json({}) %}{{ trigger.id == ''occ_on'' and p is mapping and (p.get(''ck'', 0) | int(0)) == 1 }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''eq'', ''ck'') | list) | to_json }}'
 - alias: 'rev 48 (D-PRN-315, S4) THE HOUSE AI UPGRADE: a presence command with via ai and source remote whose event context id or parent id matches one of this area''s own satellite voice context ids (the ones kept in the last action helper as vc, and the satellites'' current ones) was heard in this room: it is upgraded to LOCAL, and the exact phrase ''someone is here'' (kind medium) is High as human. Logged below. Without a match it stays remote'
   variables:
     cm_up: '{%- set ns = namespace(l=((states(last_action_helper) | from_json({})).get(''vc'', [])), hit=false) -%}{%- if trigger.id == ''cmd'' and (trigger.event.data.source | default('''') | string | lower) == ''remote'' and (trigger.event.data.via | default('''') | string | lower) == ''ai'' and (trigger.event.data.kind | default('''') | string | lower) in [''im_here'', ''medium'', ''human'', ''child_clear'', ''register''] -%}{%- for s in voice_sats -%}{%- if states[s] is not none -%}{%- set ns.l = ns.l + [states[s].context.id[-12:]] -%}{%- endif -%}{%- endfor -%}{%- for c in [trigger.event.context.id, trigger.event.context.parent_id] -%}{%- if c is not none and (c | string) | length > 11 and (c | string)[-12:] in ns.l -%}{%- set ns.hit = true -%}{%- endif -%}{%- endfor -%}{%- endif -%}{{ ns.hit }}'
@@ -1819,7 +2066,7 @@ actions:
       ''I'': ''c'', ''Y'': ''c''}.get(v, '''')) -%} {%- if o == ''i'' -%} {%- set
       ns.sx = ns.sx | combine({''q'': ''i'' ~ (''H'' if (press and not ct and v in
       [''E'', ''P'']) else (''M'' if hu else ''L'')) ~ (''1'' if (not ct and s[1]
-      != ''p'' and v != ''B'') else ''0'') ~ (''1'' if (not ct and v == ''B'') else ''0'') ~ (''1'' if (not ct and s[1] == ''b'' and v == ''E'' and not hu) else ''0'')}) -%} {%- elif o in [''x'', ''c'']
+      != ''p'' and v != ''B'') else ''0'') ~ (''1'' if (not ct and v == ''B'') else ''0'') ~ (''1'' if (not ct and s[1] == ''b'' and v == ''E'' and not hu) else ''0'') ~ (''1'' if (not ct and s[1] == ''b'' and v == ''E'' and hu) else ''0'')}) -%} {%- elif o in [''x'', ''c'']
       -%} {%- set ns.sx = ns.sx | combine({''q'': o ~ ''-0'' ~ (''1'' if (v == ''X''
       and hu) else ''0'')}) -%} {%- endif -%} {%- if not ct and v in [''X'', ''M'',
       ''B''] and bit(b, 64) == ''1'' and not stepped -%} {%- set ns.sx = ns.sx | combine({''md'':
@@ -2143,6 +2390,58 @@ actions:
         - condition: template
           value_template: '{{ not r6.ct and r6.v == ''E'' and not r6_others }}'
         sequence:
+        - alias: 'rev 48.6 (NS-258, D-PRN-258 rule 1, D-PRN-305 (2)) THE ARRIVAL RULE at the read: an entry story from outside the area (it started on the beyond side), read ENDED IN P, into an area that is UNREGISTERED with Sleepytime on: an awake person has walked in, so the leftover Sleepytime ends through the same steps as any end (own declaration, the writer with source system, the announcement) BEFORE the area registers; the existing relight event then lets the lighting hanger light by mode (Light First). A night trip is not caught: its area is registered while the sleeper window runs. A sensor inside with no arrival story never gets here: the first sign of life sets High (D-PRN-305 (3))'
+          if:
+          - condition: template
+            value_template: '{% set p = states(transition_story) | from_json({}) %}{{ not r6_reg and has_sleepytime and is_state(sleepytime, ''on'') and r6.sf == ''b'' and p is mapping and (p.get(''ck'', 0) | int(0)) == 1 }}'
+          then:
+          - alias: 'the own declaration first (ls a = the Concierge itself, system, at an arrival: E8 reads system but the ordinary Low watch runs, no watch after the wake)'
+            action: input_text.set_value
+            target:
+              entity_id: !input transition_story
+            data:
+              value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | combine({''lc'': '''', ''ls'': ''a''}) | to_json }}'
+          - alias: 'the writer: off, source system, via schedule'
+            action: !input sleepytime_writer
+            data:
+              area: '{{ area_key }}'
+              sleepytime_helper: '{{ sleepytime }}'
+              state: 'off'
+              source: system
+              via: schedule
+              requested_by: 'Concierge {{ area_key }}: arrival from outside at {{ now().strftime(''%H:%M'') }}'
+          - if:
+            - condition: template
+              value_template: '{{ is_state(sleepytime, ''on'') }}'
+            then:
+            - action: input_text.set_value
+              target:
+                entity_id: !input transition_story
+              data:
+                value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | to_json }}'
+            - action: logbook.log
+              data:
+                name: '{{ log_name }}'
+                message: 'SLEEPYTIME END failed (rev 48.6): arrival from outside: the writer did not turn Sleepytime off; nothing is announced'
+                entity_id: '{{ occupancy_helper }}'
+            else:
+            - event: area_occupancy_concierge
+              event_data:
+                area: '{{ area_key }}'
+                kind: sleepytime_ended
+                source: system
+                via: schedule
+                end_kind: arrival
+            - alias: 'Light First by mode (D-PRN-258 rule 1): the existing relight event (L9 lights by mode when Sleepytime is off, it is dark and every area light is off)'
+              event: area_occupancy_concierge
+              event_data:
+                area: '{{ area_key }}'
+                kind: relight
+            - action: logbook.log
+              data:
+                name: '{{ log_name }}'
+                message: 'SLEEPYTIME END (rev 48.6, arrival rule, read): an entry story from outside read ended in P, into an area that was unregistered with Sleepytime on (a night trip keeps the area registered): Sleepytime ends through the writer (source system, via schedule) before the area registers; relight sent (the lighting hanger lights by mode, Light First, D-PRN-258 rule 1)'
+                entity_id: '{{ occupancy_helper }}'
         - action: input_boolean.turn_on
           target:
             entity_id: !input occupancy_helper
@@ -2160,6 +2459,9 @@ actions:
               else '''' }}{{ '', Human entry on: at least Medium (rev 47.1, D-PRN-299)'' if (r6_he or cp_he_on) else '''' }})'
             entity_id: '{{ occupancy_helper }}'
       default: []
+- alias: 'rev 48.6 (NS-258): after the reader (the arrival rule may have ended Sleepytime in it), the later steps of this run read Sleepytime as it is now'
+  variables:
+    sleepy: '{{ is_state(sleepytime, ''on'') }}'
 - alias: 'N1 (rev 44) THE TRANSITION READER, part 7: an UNCLEAR child transition story
     with nobody seen in P in W is INTO THE CHILD (3.2, D-PRN-197): the flag on and
     the suite registered at the story''s level'
@@ -2456,7 +2758,7 @@ actions:
   - alias: E13 ACT, OFF -> Sleepytime on
     conditions:
     - condition: template
-      value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
+      value_template: '{{ has_sleepytime and mode_now in light_night_modes
         and e13_act_off and not sleepy and (e13_reading or e13_csrc == ''local'' or e13_outer_off) }}'
     sequence:
     - alias: 'rev 48 (R9): the declaration first: a hand at an inner light or this area''s own voice is local (ls e); anything else is not declared (not local: D-PRN-305 rule 2)'
@@ -2482,7 +2784,7 @@ actions:
   - alias: E13 ACT, OFF ignored (empty, quiet area; Q1; not for a hand at an inner light, R1, or an outer press, R11, which register the area)
     conditions:
     - condition: template
-      value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
+      value_template: '{{ has_sleepytime and mode_now in light_night_modes
         and e13_act_off and not sleepy and not (e13_reading or e13_csrc == ''local'' or e13_outer_off) }}'
     sequence:
     - action: logbook.log
@@ -2495,7 +2797,7 @@ actions:
   - alias: E13 ACT, ON -> Sleepytime off
     conditions:
     - condition: template
-      value_template: '{{ sleep_from_light and has_sleepytime and mode_now in light_night_modes
+      value_template: '{{ has_sleepytime and mode_now in light_night_modes
         and e13_act_on and sleepy }}'
     sequence:
     - alias: 'rev 48 (R9): the story says local (ls e, lc empty) BEFORE Sleepytime goes off only for a hand at an inner light or this area''s own voice; any other change is not declared (not local: the night watch asks the courtesy call)'
@@ -2531,32 +2833,175 @@ actions:
   - alias: 'rev 48 (R-081, D-PRN-300 stand-in): a context-free change of an area light that is a device correction, or a light not declared as a wall control: logged, never a person, no Sleepytime change'
     conditions:
     - condition: template
-      value_template: '{{ sleep_from_light and has_sleepytime and ev_id == ''sl_change'' and src == ''outside'' and not e13_hand and trigger.to_state is not none and trigger.from_state is not none and trigger.to_state.state in [''on'', ''off''] and trigger.from_state.state != trigger.to_state.state }}'
+      value_template: '{{ light_night_modes | count > 0 and has_sleepytime and ev_id == ''sl_change'' and src == ''outside'' and not e13_hand and trigger.to_state is not none and trigger.from_state is not none and trigger.to_state.state in [''on'', ''off''] and trigger.from_state.state != trigger.to_state.state }}'
     sequence:
     - action: logbook.log
       data:
         name: '{{ log_name }}'
         message: 'E13 (rev 48, R-081): {{ trig_ent }} changed to {{ trigger.to_state.state }} with no Home Assistant cause, but {{ ''it returned the light to its state before Home Assistant''''s last command within '' ~ correction_s ~ '' s: the device correcting itself'' if ctx_corr else ''it is not a declared wall control (Outer switches or Inner lights): an undeclared change'' }}; not a person, Sleepytime unchanged'
         entity_id: '{{ occupancy_helper }}'
-  - alias: E13 STATE -> Sleepytime on when a protected mode begins
-    conditions:
+- alias: 'rev 48.6 (NS-258, D-PRN-332, D-PRN-341) SLEEPYTIME STARTS AND ENDS FROM SETTINGS, part 1: which start or end this run is. Every kind is an independent trigger (a mode that begins, a start time, a start time helper, a schedule block start, the wake times, a schedule block end); a mode change is read once, here (the E13 state branch and the mode start are this one branch). A mode listed to start and to end is an end. Today''s alarm is the workday alarm on a workday and the non-workday alarm on any other day; with no Workday sensor the workday alarm applies every day'
+  variables:
+    ss_mode_to: '{{ trigger.to_state.state if (ev_id == ''mode_change'' and trigger.to_state is not none) else '''' }}'
+    ss_mode_from: '{{ trigger.from_state.state if (ev_id == ''mode_change'' and trigger.from_state is not none) else '''' }}'
+    ss_mode_ok: '{{ ss_mode_from not in [''unavailable'', ''unknown'', ''''] }}'
+    ss_mw: '{% set p = states(transition_story) | from_json({}) %}{{ p is mapping and (p.get(''mw'', 0) | int(0)) > 0 }}'   # r3: a mode end WAITED for an armed alarm and Sleepytime has not changed since
+    ss_mw_mode: '{% set p = states(transition_story) | from_json({}) %}{% set i = (p.get(''mw'', 0) | int(0)) if p is mapping else 0 %}{{ end_modes[i - 1] if (i > 0 and i <= end_modes | length) else mode_now }}'   # r5: the mode that WAITED (mw is its 1-based index in end_modes, so the story stays short)
+    ss_ws: '{{ workday_sensor | length > 0 }}'
+    ss_today_wd: '{{ workday_sensor | length == 0 or states(workday_sensor) != ''off'' }}'
+    ss_kind_start: '{{ ev_id in [''start_at'', ''start_at_h'', ''start_at_nw'', ''start_at_nw_h'', ''sched_on''] or (ev_id == ''mode_change'' and ss_mode_ok and ss_mode_to in protected_modes and ss_mode_from not in protected_modes and ss_mode_to not in end_modes) }}'
+    ss_kind_end: '{{ ev_id in [''wake_at'', ''wake_at_nw'', ''sched_off'', ''alarm_off''] or (ev_id == ''mode_change'' and ss_mode_ok and ss_mode_to in end_modes and ss_mode_from not in end_modes) }}'
+    ss_ask_wd: '{{ ev_id in [''start_at'', ''start_at_h'', ''start_at_nw'', ''start_at_nw_h''] and workday_sensor | length > 0 }}'
+    ss_nm_days: '{{ 0 if now().hour < 12 else 1 }}'
+    ss_wd_resp: {}
+- alias: 'rev 48.6 (D-PRN-332, Q9) a start time follows whether the NEXT morning is a workday: the Workday integration date check on the Workday sensor (only for a start time, only with a Workday sensor set; the answer is read in the next step, and if the check gives no answer the next morning counts as a workday)'
+  enabled: '{{ ss_ask_wd }}'
+  action: workday.check_date
+  target:
+    entity_id: '{{ workday_sensor }}'
+  data:
+    check_date: '{{ (now() + timedelta(days=ss_nm_days)).strftime(''%Y-%m-%d'') }}'
+  response_variable: ss_wd_resp
+  continue_on_error: true
+- variables:
+    ss_nm_wd: '{{ (ss_wd_resp.get(workday_sensor, {}).get(''workday'', true)) if (ss_wd_resp is mapping and ss_wd_resp | length > 0) else true }}'
+    ss_al_h: '{{ wake_time_e if ss_today_wd else nw_wake_time_e }}'
+    ss_al_on_h: '{{ wake_on_e if ss_today_wd else nw_wake_on_e }}'
+    ss_al_on: '{{ ss_al_on_h | length > 0 and is_state(ss_al_on_h, ''on'') }}'
+    ss_al_hms: '{% set s = (states(ss_al_h) | string) if ss_al_h | length > 0 else '''' %}{{ s[-8:] if (s | length >= 8 and s[-3:-2] == '':'' and s[-6:-5] == '':'') else '''' }}'
+- variables:
+    ss_al_ahead: '{{ ss_al_on and ss_al_hms | length == 8 and now().strftime(''%H:%M:%S'') < ss_al_hms }}'
+    ss_ap_start: '{{ ss_kind_start and (ev_id in [''mode_change'', ''sched_on''] or (ev_id in [''start_at'', ''start_at_h''] and (not ss_ws or ss_nm_wd)) or (ev_id in [''start_at_nw'', ''start_at_nw_h''] and ss_ws and not ss_nm_wd)) }}'
+    ss_start_why: '{% if not has_sleepytime %}there is no Sleepytime helper{% elif sleepy %}Sleepytime is already on{% elif not registered %}the area is not registered{% elif stepped %}the area is stepped into its child{% elif sleepytime_lights | count == 0 %}no Sleepytime light is set{% elif sleepytime_lights | select(''is_state'', ''on'') | list | count > 0 %}a Sleepytime light is on ({{ sleepytime_lights | select(''is_state'', ''on'') | list | join('', '') }}){% endif %}'
+    ss_start_text: '{% if ev_id == ''mode_change'' %}mode {{ ss_mode_to }} began{% elif ev_id == ''sched_on'' %}schedule block began at {{ now().strftime(''%H:%M'') }}{% elif ev_id in [''start_at_nw'', ''start_at_nw_h''] %}non-workday start time {{ now().strftime(''%H:%M'') }}{% else %}start time {{ now().strftime(''%H:%M'') }}{% endif %}'
+    ss_ap_end: '{% if ev_id == ''mode_change'' %}{{ ss_kind_end and (not ss_ws or ss_today_wd) }}{% elif ev_id == ''wake_at'' %}{{ ss_today_wd and ((wake_on_e | length > 0 and is_state(wake_on_e, ''on'')) or ss_mw) }}{% elif ev_id == ''alarm_off'' %}{{ ss_today_wd and ss_mw and ss_al_hms | length == 8 and now().strftime(''%H:%M:%S'') < ss_al_hms }}{% elif ev_id == ''wake_at_nw'' %}{{ ss_ws and not ss_today_wd and nw_wake_on_e | length > 0 and is_state(nw_wake_on_e, ''on'') }}{% elif ev_id == ''sched_off'' %}True{% else %}False{% endif %}'
+    ss_end_kind: '{% if ev_id == ''mode_change'' %}mode {{ ss_mode_to }}{% elif ev_id == ''alarm_off'' or (ev_id == ''wake_at'' and not (wake_on_e | length > 0 and is_state(wake_on_e, ''on''))) %}mode {{ ss_mw_mode }}{% elif ev_id == ''sched_off'' %}schedule{% else %}end time{% endif %}'
+- variables:
+    ss_end_wait: '{{ ev_id == ''mode_change'' and ss_kind_end and ss_ap_end and ss_al_ahead }}'
+    ss_end_go: '{{ ss_kind_end and ss_ap_end and not ss_end_wait }}'
+    ss_end_why: '{% if ev_id == ''alarm_off'' %}{{ ''Sleepytime is already off'' if (ss_ap_end and not sleepy) else '''' }}{% elif ev_id == ''mode_change'' and ss_ws and not ss_today_wd %}today is a non-workday (with a Workday sensor set a mode end counts on workdays only){% elif ss_end_wait %}today''s alarm is on and its time ({{ ss_al_hms }}) is still to come: the alarm ends Sleepytime{% elif ev_id == ''wake_at'' and not ss_today_wd %}today is a non-workday: the workday alarm does not apply{% elif ev_id == ''wake_at_nw'' and not (ss_ws and not ss_today_wd) %}today is not a non-workday (or no Workday sensor is set): the non-workday alarm does not apply{% elif ev_id in [''wake_at'', ''wake_at_nw''] and not ss_ap_end %}the alarm is off{% elif not has_sleepytime %}there is no Sleepytime helper{% elif not sleepy %}Sleepytime is already off{% endif %}'
+    ss_by: 'Concierge {{ area_key }}: {{ ss_start_text if ss_kind_start else (ss_end_kind ~ '' at '' ~ now().strftime(''%H:%M'')) }}'
+- alias: 'rev 48.6 (NS-258, r3) a mode end that WAITS for an armed alarm is recorded: mw = 1 in the story, until Sleepytime changes (on or off, by anyone) or the waited end is carried out. Only an end that really waited may happen later, at the alarm turned off or at the alarm time while it is off; a Sleepytime turned on after the mode began (a nap) has no such record'
+  if:
+  - condition: template
+    value_template: '{{ ss_end_wait and has_sleepytime and sleepy }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) | combine({''mw'': (end_modes.index(ss_mode_to) + 1)}) | to_json }}'
+- alias: 'rev 48.6 (NS-258) SLEEPYTIME START (any kind): the condition of a mode start holds (the area is registered, Sleepytime is off, not stepped into its child, at least one Sleepytime light and every one of them off): Sleepytime on through the writer, source system, via schedule, requested_by naming the kind. If the condition fails nothing happens and a log line says why'
+  if:
+  - condition: template
+    value_template: '{{ ss_ap_start and ss_start_why | length == 0 }}'
+  then:
+  - alias: 'the writer (the same pattern as the rank guard and courtesy scripts): on, source system, via schedule'
+    action: !input sleepytime_writer
+    data:
+      area: '{{ area_key }}'
+      sleepytime_helper: '{{ sleepytime }}'
+      state: 'on'
+      source: system
+      via: schedule
+      requested_by: '{{ ss_by }}'
+  - if:
     - condition: template
-      value_template: '{{ ev_id == ''mode_change'' and sleep_from_light and has_sleepytime
-        and trigger.to_state is not none and trigger.from_state is not none and trigger.to_state.state
-        in protected_modes and trigger.from_state.state not in protected_modes and
-        registered and not sleepy and not stepped and sleepytime_lights | count >
-        0 and sleepytime_lights | select(''is_state'', ''on'') | list | count == 0
-        }}'
-    sequence:
-    - action: input_boolean.turn_on
-      target:
-        entity_id: '{{ sleepytime }}'
+      value_template: '{{ not is_state(sleepytime, ''on'') }}'
+    then:
     - action: logbook.log
       data:
         name: '{{ log_name }}'
-        message: 'E13 SLEEPYTIME ON (state): registered and dark (every Sleepytime
-          light off) as {{ trigger.to_state.state }} began'
+        message: 'SLEEPYTIME START failed (rev 48.6): {{ ss_start_text }}: the writer did not turn Sleepytime on; nothing is claimed'
         entity_id: '{{ occupancy_helper }}'
+    else:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: '{% if ev_id == ''mode_change'' %}E13 SLEEPYTIME ON (state): registered and dark (every Sleepytime light off) as {{ ss_mode_to }} began{% else %}SLEEPYTIME START (rev 48.6): registered and dark (every Sleepytime light off) at the {{ ss_start_text }}{% endif %}; through the writer, source system, via schedule'
+        entity_id: '{{ occupancy_helper }}'
+  else:
+  - if:
+    - condition: template
+      value_template: '{{ ss_kind_start and ss_ap_start }}'
+    then:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'SLEEPYTIME START not done (rev 48.6): {{ ss_start_text }}, but {{ ss_start_why }}'
+        entity_id: '{{ occupancy_helper }}'
+    else:
+    - if:
+      - condition: template
+        value_template: '{{ ss_kind_start }}'
+      then:
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'SLEEPYTIME START ignored (rev 48.6): {{ ss_start_text }}, but it does not apply: {{ ''no Workday sensor is set'' if (ev_id in [''start_at_nw'', ''start_at_nw_h''] and not ss_ws) else (''the next morning is a workday'' if ev_id in [''start_at_nw'', ''start_at_nw_h''] else ''the next morning is not a workday'') }}'
+          entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.6 (NS-258, D-PRN-332, D-PRN-346) SLEEPYTIME END (any kind: a mode that ends it, the wake time of today''s alarm while that alarm is on, a schedule block end). The only condition is that Sleepytime is on, even when the area reads empty. In order: the Concierge''s own declaration (system) goes into its own story FIRST, so E8 reads system whatever order the helper change and the writer''s event arrive in; the writer turns Sleepytime off (source system, via schedule, requested_by naming the kind and the time); sleepytime_ended is announced (source system, via schedule, with the end kind); E8 then applies the watch after the wake as recorded. The alarm helper is never touched'
+  if:
+  - condition: template
+    value_template: '{{ ss_end_go and has_sleepytime and sleepy }}'
+  then:
+  - alias: 'the own declaration first: no matching context id is needed (ls x = the Concierge itself, system)'
+    action: input_text.set_value
+    target:
+      entity_id: !input transition_story
+    data:
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | combine({''lc'': '''', ''ls'': ''x''}) | to_json }}'
+  - alias: 'the writer: off, source system, via schedule'
+    action: !input sleepytime_writer
+    data:
+      area: '{{ area_key }}'
+      sleepytime_helper: '{{ sleepytime }}'
+      state: 'off'
+      source: system
+      via: schedule
+      requested_by: '{{ ss_by }}'
+  - if:
+    - condition: template
+      value_template: '{{ is_state(sleepytime, ''on'') }}'
+    then:
+    - alias: 'the writer did not turn Sleepytime off: the own declaration is taken back, nothing is announced'
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | to_json }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'SLEEPYTIME END failed (rev 48.6): {{ ss_end_kind }}: the writer did not turn Sleepytime off; nothing is announced'
+        entity_id: '{{ occupancy_helper }}'
+    else:
+    - alias: 'D-PRN-317 layer 3: the announcement an area''s wake routine listens to'
+      event: area_occupancy_concierge
+      event_data:
+        area: '{{ area_key }}'
+        kind: sleepytime_ended
+        source: system
+        via: schedule
+        end_kind: '{{ ss_end_kind }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'SLEEPYTIME END (rev 48.6): {{ ss_end_kind }}{{ '' (the area reads empty: it ends anyway)'' if not registered else '''' }}; own declaration recorded, written through the writer (source system, via schedule), announced as sleepytime_ended; E8 applies the watch after the wake as recorded{{ ''; the alarm helper stays as set'' if ev_id in [''wake_at'', ''wake_at_nw'', ''alarm_off''] else '''' }}'
+        entity_id: '{{ occupancy_helper }}'
+  else:
+  - if:
+    - condition: template
+      value_template: '{{ ss_kind_end and ss_end_why | length > 0 }}'
+    then:
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'SLEEPYTIME END skipped (rev 48.6): {{ ss_end_kind }}: {{ ss_end_why }}'
+        entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.6 (NS-258): after a start or an end by a setting, the later steps of this run read Sleepytime as it is now (a variable set inside the branches above does not reach here)'
+  variables:
+    sleepy: '{{ is_state(sleepytime, ''on'') if (ss_kind_start or ss_kind_end) else sleepy }}'
 - alias: 'rev 40 (NS-207) the action record (D-PRN-211): every accepted action is
     written to this area''s Last action helper (k kind, c control, s side, t time,
     u source, n count; the held press h, the voice context ids vc and the processing
@@ -2611,10 +3056,7 @@ actions:
     target:
       entity_id: !input last_action_helper
     data:
-      value: '{{ ((states(last_action_helper) | from_json({})) | combine({''k'': act_kind,
-        ''c'': act_control, ''s'': act_side, ''t'': now_ts, ''u'': act_u}, ({''n'':
-        act_n} if (vx_on or la.get(''n'') is not none) else {}), ({''f'': now_ts}
-        if act_family else {}), ({''pl'': (now_ts ~ act_pl)} if act_pl | length > 0 else {}))) | to_json }}'
+      value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''k'': act_kind, ''c'': act_control, ''s'': act_side, ''t'': now_ts, ''u'': act_u}, ({''n'': act_n} if (vx_on or la.get(''n'') is not none) else {}), ({''f'': now_ts} if act_family else {}), ({''pl'': (now_ts ~ act_pl)} if act_pl | length > 0 else {}))) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
   - alias: 'Long-term file: one line per action (File integration notify entity; empty
       = off)'
     if:
@@ -2627,6 +3069,13 @@ actions:
         entity_id: !input action_log_notify
       data:
         message: '{{ act_line }}'
+- alias: 'rev 48.6 (D-PRN-346) the late declaration: has E8 already read the helper change this declaration belongs to? (eo = its context id | d or e)'
+  variables:
+    aa_eo: '{{ (la.get(''eo'', '''') | string) if ev_id == ''area_action'' else '''' }}'
+    aa_ctx12: '{{ (trigger.event.context.id | string)[-12:] if ev_id == ''area_action'' else '''' }}'
+    aa_e8_ran: '{{ aa_late and aa_state == ''off'' and aa_ctx12 | length > 0 and aa_eo.split(''|'')[0] == aa_ctx12 }}'
+    aa_keep_a: '{% set p = states(transition_story) | from_json({}) %}{{ ev_id == ''area_action'' and aa_src == ''system'' and p is mapping and p.get(''ls'', '''') == ''a'' }}'
+    aa_fix: '{{ aa_e8_ran and aa_src == ''system'' and (aa_eo.split(''|'') | length > 1) and aa_eo.split(''|'')[1][:1] == ''e'' }}'
 - alias: 'rev 48 (D-PRN-296, R10) AREA ACTION: the sleepytime kind of the one event records its source and context (the shared script fires it, then sets the helper in the same run, so the helper change carries the same context id). A declaration that arrives after its own helper change is logged, not stored, so no stale lc or ls stays in the story. The Concierge announces a person''s end of Sleepytime (D-PRN-317)'
   if:
   - condition: template
@@ -2634,7 +3083,7 @@ actions:
   then:
   - if:
     - condition: template
-      value_template: '{{ not aa_late }}'
+      value_template: '{{ (not aa_late or (aa_state == ''off'' and not aa_e8_ran)) and not aa_keep_a }}'
     then:
     - action: input_text.set_value
       target:
@@ -2651,10 +3100,52 @@ actions:
         kind: '{{ ''sleepytime_ended_by_person'' if cm_via in [''voice'', ''ai''] else ''sleepytime_ended'' }}'
         source: '{{ aa_src }}'
         via: '{{ cm_via }}'
+  - alias: 'rev 48.6 (D-PRN-346, R10) a SYSTEM declaration that arrives after E8 read its end as undeclared (a sleeper hold or window had ended): E8 is decided again with the declared source: it was a system wake, so the daytime courtesy call E8 asked for is cancelled, the watch after the wake is recorded (ls w) and P''s watch restarts as the watch after the wake (THE WATCH below)'
+    if:
+    - condition: template
+      value_template: '{{ aa_fix }}'
+    then:
+    - variables:
+        fx_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
+        fx_m: '{{ ''m'' in aa_eo.split(''|'')[1] }}'
+    - variables:
+        fx_cc: '{{ ((fx_sx.get(''cc'', '''') | string) | replace(''p'', '''') | replace(''P'', '''')) if fx_m else (fx_sx.get(''cc'', '''') | string) }}'
+    - action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{{ dict(fx_sx.items() | rejectattr(''0'', ''in'', [''cs'', ''cc'', ''lc'', ''ls'']) | list) | combine({''ls'': ''w''}) | combine({''cc'': fx_cc} if fx_cc | length > 0 else {}) | to_json }}'
+    - if:
+      - condition: template
+        value_template: '{{ fx_m and courtesy_active and fx_cc | length == 0 }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input courtesy_timer
+      - action: script.turn_off
+        target:
+          entity_id: !input courtesy_script
+    - if:
+      - condition: template
+        value_template: '{{ states(quiet_timer) in [''active'', ''paused''] }}'
+      then:
+      - action: timer.cancel
+        target:
+          entity_id: !input quiet_timer
+    - action: input_text.set_value
+      target:
+        entity_id: !input last_action_helper
+      data:
+        value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''eo'': (aa_ctx12 ~ ''|d'')})) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'LATE DECLARATION APPLIED (rev 48.6, D-PRN-346): the system declaration arrived after E8 read this end as undeclared: decided again as a system wake{{ ''; the daytime courtesy call it asked for is cancelled'' if fx_m else '''' }}; the watch after the wake ({{ watch_after_wake_min }} min) follows'
+        entity_id: '{{ occupancy_helper }}'
   - action: logbook.log
     data:
       name: '{{ log_name }}'
-      message: 'AREA ACTION (rev 48): Sleepytime {{ aa_state if aa_state else ''?'' }} declared {{ aa_src }} (via {{ cm_via if cm_via else ''none'' }}) by {{ cm_by if cm_by else ''?'' }}{{ '' (the source was not declared: read as remote)'' if cm_undecl else '''' }}{{ ''; a human-only action in the area'' if aa_local else ''; not a sign of anyone in the area'' }}{{ ''; it arrived after its own helper change: logged, not stored (R10)'' if aa_late else '''' }}{{ ''; announced as '' ~ (''sleepytime_ended_by_person'' if cm_via in [''voice'', ''ai''] else ''sleepytime_ended'') if (aa_state == ''off'' and aa_src in [''local'', ''remote''] and (sleepy or aa_late)) else '''' }}'
+      message: 'AREA ACTION (rev 48): Sleepytime {{ aa_state if aa_state else ''?'' }} declared {{ aa_src }} (via {{ cm_via if cm_via else ''none'' }}) by {{ cm_by if cm_by else ''?'' }}{{ '' (the source was not declared: read as remote)'' if cm_undecl else '''' }}{{ ''; a human-only action in the area'' if aa_local else ''; not a sign of anyone in the area'' }}{% if aa_late %}{% if aa_e8_ran %}; it arrived after its own helper change and after E8 read the end: {{ ''re-decided as a system wake (D-PRN-346)'' if aa_fix else ''the end stands as read (D-PRN-346)'' }}{% elif aa_state == ''off'' %}; it arrived after its own helper change but before E8 read it: applied (D-PRN-346){% else %}; it arrived after its own helper change: logged, not stored (R10){% endif %}{% endif %}{{ ''; announced as '' ~ (''sleepytime_ended_by_person'' if cm_via in [''voice'', ''ai''] else ''sleepytime_ended'') if (aa_state == ''off'' and aa_src in [''local'', ''remote''] and (sleepy or aa_late)) else '''' }}'
       entity_id: '{{ occupancy_helper }}'
 - alias: 'rev 48 (D-PRN-312, 5.2) THE CHECKOUT, which run: E7 (the courtesy call ran out: an unanswered P call, the night call, or the child''s call with the mark) or a checkout command / a person''s hand flip of the occupancy helper off; one shared sequence below'
   variables:
@@ -2689,9 +3180,7 @@ actions:
         target:
           entity_id: !input last_action_helper
         data:
-          value: '{{ ((states(last_action_helper) | from_json({})) | combine({''vc'':
-            ((states(last_action_helper) | from_json({})).get(''vc'', []) + [trigger.to_state.context.id[-12:]])[-3:]}))
-            | to_json }}'
+          value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''vc'': ((states(last_action_helper) | from_json({})).get(''vc'', []) + [trigger.to_state.context.id[-12:]])[-3:]})) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
     - alias: 'rev 41 (NS-208): the satellite''s run: processing records its time (pt);
         responding that did not come from processing (an announcement) zeroes it.
         voice_idle counts a run only with pt > 0'
@@ -2706,9 +3195,7 @@ actions:
         target:
           entity_id: !input last_action_helper
         data:
-          value: '{{ ((states(last_action_helper) | from_json({})) | combine({''pt'':
-            (trigger.to_state.last_changed.timestamp() | int(0)) if trigger.to_state.state
-            == ''processing'' else 0})) | to_json }}'
+          value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''pt'': (trigger.to_state.last_changed.timestamp() | int(0)) if trigger.to_state.state == ''processing'' else 0})) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
   - alias: E8 MOVE-IN (I'm here; E6 when a courtesy call is running)
     conditions:
     - condition: template
@@ -3235,6 +3722,16 @@ actions:
       id:
       - sleep_on
     sequence:
+    - alias: 'rev 48.6 (NS-258 ruling 2026-12-17): any change of Sleepytime, on or off, by anyone, clears the markers ck (a checkout left Sleepytime on) and mw (a mode end waited for an armed alarm)'
+      if:
+      - condition: template
+        value_template: '{% set p = states(transition_story) | from_json({}) %}{{ p is mapping and ((p.get(''ck'', 0) | int(0)) == 1 or (p.get(''mw'', 0) | int(0)) > 0) }}'
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input transition_story
+        data:
+          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''ck'', ''mw'']) | list) | to_json }}'
     - variables:
         lon_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
         lon_ctx: '{{ (''c'' ~ (trigger.to_state.context.id | string)[-12:]) if trigger.to_state is not none else '''' }}'
@@ -3286,7 +3783,7 @@ actions:
           target:
             entity_id: !input last_action_helper
           data:
-            value: '{{ ((states(last_action_helper) | from_json({})) | combine({''pl'': (now_ts ~ ''H'')})) | to_json }}'
+            value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''pl'': (now_ts ~ ''H'')})) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
         - action: logbook.log
           data:
             name: '{{ log_name }}'
@@ -3368,6 +3865,16 @@ actions:
       id:
       - sleep_off
     sequence:
+    - alias: 'rev 48.6 (NS-258 ruling 2026-12-17): any change of Sleepytime, on or off, by anyone, clears the markers ck (a checkout left Sleepytime on) and mw (a mode end waited for an armed alarm)'
+      if:
+      - condition: template
+        value_template: '{% set p = states(transition_story) | from_json({}) %}{{ p is mapping and ((p.get(''ck'', 0) | int(0)) == 1 or (p.get(''mw'', 0) | int(0)) > 0) }}'
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input transition_story
+        data:
+          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''ck'', ''mw'']) | list) | to_json }}'
     - alias: 'rev 47 (NS-230, D-PRN-291): where did Sleepytime off come from? local only
         when the area_action event for this area carried the same context id (lc, ls),
         or the Concierge''s own E13 act (ls e)'
@@ -3375,9 +3882,9 @@ actions:
         lo_sx: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | list) }}'
         lo_ctx: '{{ (''c'' ~ (trigger.to_state.context.id | string)[-12:]) if trigger.to_state is not none else '''' }}'
     - variables:
-        lo_src: '{{ ''local'' if lo_sx.get(''ls'', '''') == ''e'' else ({''l'': ''local'', ''r'': ''remote'', ''s'': ''system''}.get(lo_sx.get(''ls'', ''''), ''undeclared'') if (lo_ctx | string | length > 0 and (lo_sx.get(''lc'', '''') | string) == (lo_ctx | string)) else ''undeclared'') }}'
-        lo_nw: '{{ lo_sx.get(''nw'', 0) | int(0) == 1 or (registered and level_rank == 1 and lo_sx.get(''nk'', 0) | int(0) != 1 and not courtesy_active and states(quiet_timer) in [''active'', ''paused'']) }}'   # fix 3c: the sleeper window takes the night watch''s place: the recorded Sleepytime-end rules (lo_wake, lo_keep, lo_mbe, local High) apply to it exactly
-        lo_nk: '{{ lo_sx.get(''nk'', 0) | int(0) == 1 }}'
+        lo_src: '{{ ''local'' if lo_sx.get(''ls'', '''') == ''e'' else (''system'' if lo_sx.get(''ls'', '''') in [''x'', ''a''] else {''l'': ''local'', ''r'': ''remote'', ''s'': ''system''}.get(lo_sx.get(''ls'', ''''), ''undeclared'') if (lo_ctx | string | length > 0 and (lo_sx.get(''lc'', '''') | string) == (lo_ctx | string)) else ''undeclared'') }}'
+        lo_nw: '{{ lo_sx.get(''ls'', '''') != ''a'' and (lo_sx.get(''nw'', 0) | int(0) == 1 or (registered and level_rank == 1 and lo_sx.get(''nk'', 0) | int(0) != 1 and not courtesy_active and states(quiet_timer) in [''active'', ''paused''])) }}'   # fix 3c: the sleeper window takes the night watch''s place: the recorded Sleepytime-end rules (lo_wake, lo_keep, lo_mbe, local High) apply to it exactly
+        lo_nk: '{{ lo_sx.get(''nk'', 0) | int(0) == 1 and lo_sx.get(''ls'', '''') != ''a'' }}'
         lo_ncall: '{{ ''n'' in (lo_sx.get(''cc'', '''') | string) }}'
         lo_local: '{{ lo_src == ''local'' }}'
     - variables:
@@ -3395,6 +3902,12 @@ actions:
         entity_id: !input transition_story
       data:
         value: '{% set p = states(transition_story) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', ([''nw'', ''nk'', ''lc'', ''ls'', ''cc'', ''cs''] if (courtesy_active and lo_local) else [''nw'', ''nk'', ''lc'', ''ls''])) | list) %}{{ d | combine({''cs'': (d.get(''cs'', '''') | string) ~ ''p''} if lo_mbe else {}) | combine({''ls'': ''w''} if lo_wake else {}) | to_json }}'
+    - alias: 'rev 48.6 (D-PRN-346) the record of this end, for a declaration that arrives after it: eo in the last action helper = the helper change''s context id, a bar, then d (read from a declaration) or e (read as undeclared while a sleeper hold or window ended and a system declaration would have changed the outcome; m = this run asks the daytime courtesy call)'
+      action: input_text.set_value
+      target:
+        entity_id: !input last_action_helper
+      data:
+        value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''eo'': (lo_ctx[1:] ~ ''|'' ~ ((''e'' ~ (''m'' if lo_mbe else '''')) if (lo_src == ''undeclared'' and (lo_nw or lo_nk) and not lo_ncall and registered) else ''d''))})) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
     - alias: 'rev 47 v2 (F1), fix 3c: the night watch or the sleeper window ends, so its clock stops now (a paused night-watch timer would otherwise be left; THE WATCH starts P''s watch fresh when wanted)'
       if:
       - condition: template
@@ -3451,7 +3964,7 @@ actions:
         target:
           entity_id: !input last_action_helper
         data:
-          value: '{{ ((states(last_action_helper) | from_json({})) | combine({''pl'': (now_ts ~ ''H'')})) | to_json }}'
+          value: '{% set lah = ((states(last_action_helper) | from_json({})) | combine({''pl'': (now_ts ~ ''H'')})) %}{% set lahx = lah | to_json %}{% set lahc = (lah.get(''c'', '''') | string) %}{{ (lah if lahx | length <= 255 else lah | combine({''c'': lahc[:([lahc | length - (lahx | length - 255) - 2, 0] | max)]})) | to_json }}'
     - alias: 'rev 47 v3 (G2): Sleepytime ended with no local sign while a sensor reports: kept at Low (a Medium from a person''s sign is kept), no courtesy call request; THE WATCH starts P''s watch at Low at the end of the run'
       if:
       - condition: template
@@ -3870,7 +4383,8 @@ actions:
     if:
     - condition: template
       value_template: '{{ n1_kind == ''other'' and ev_id not in [''sl_change'', ''sl_dup'',
-        ''mode_change'', ''voice_idle'', ''alexa_heard'', ''voice_ctx'', ''cmd_checkout''] }}'
+        ''mode_change'', ''voice_idle'', ''alexa_heard'', ''voice_ctx'', ''cmd_checkout'',
+        ''start_at'', ''start_at_h'', ''start_at_nw'', ''start_at_nw_h'', ''wake_at'', ''wake_at_nw'', ''sched_on'', ''sched_off'', ''alarm_off''] }}'
     then:
     - action: logbook.log
       data:
@@ -3972,7 +4486,7 @@ actions:
     target:
       entity_id: !input transition_story
     data:
-      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', ([''q'', ''md'', ''nw'', ''nk'', ''cc'', ''cs'', ''pp'', ''ma'', ''r''] + ([''ls''] if ((p if p is mapping else {}).get(''ls'', '''') | string) == ''w'' else []))) | list) | to_json }}'
+      value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', ([''q'', ''md'', ''nw'', ''nk'', ''cc'', ''cs'', ''pp'', ''ma'', ''r''] + ([''ls''] if ((p if p is mapping else {}).get(''ls'', '''') | string) == ''w'' else []))) | rejectattr(''0'', ''eq'', ''ck'') | list) | combine({''ck'': 1} if (co_e7 and sleepy) else {}) | to_json }}'
   - action: logbook.log
     data:
       name: '{{ log_name }}'
@@ -4083,6 +4597,9 @@ actions:
 - variables:
     qd_cskip: '{{ cp_unreg and qd_quiet and qd_o == ''i'' and not qd_reg and qd_lvl == ''Low'' and not qd_he and not qd_c288 }}'   # rev 48.4 C-b: a story of Low level here, parent unregistered with Human entry off, does nothing
     qd_a: '{{ qd_o == ''i'' and not qd_reg and not qd_cskip }}'
+    qd_q6: '{{ ((qd_sx.get(''q'', '''') | string) ~ ''------'')[5:6] }}'   # rev 48.6 (N1): 1 = the same for a Human only G
+    qd_ck: '{{ (qd_sx.get(''ck'', 0) | int(0)) == 1 }}'   # rev 48.6: the marker a checkout left with Sleepytime on
+    qd_arrend: '{{ qd_a and has_sleepytime and qd_sleepy and qd_ck and ((qd_q5 | string) == ''1'' or (qd_q6 | string) == ''1'') and not qd_c288 and not qd_qr }}'   # rev 48.6 (NS-258): an entry story from outside (not through a Human only G: q5), read ENDED IN P, into an area that is unregistered with Sleepytime on; a Human only G is read at once (reader part 6)
     qd_raise: '{{ qd_o == ''i'' and qd_reg }}'
     qd_b: '{{ qd_o == ''i'' and qd_mark and not qd_qr }}'
     qd_drop: '{{ qd_o == ''i'' and qd_mark and qd_qn }}'
@@ -4129,6 +4646,58 @@ actions:
   - condition: template
     value_template: '{{ qd_a or qd_raise }}'
   then:
+  - alias: 'rev 48.6 (NS-258, D-PRN-258 rule 1, D-PRN-305 (2)) THE ARRIVAL RULE at the quiet read: an entry story from outside the area, read ENDED IN P, into an area that is UNREGISTERED with Sleepytime on: an awake person has walked in, so the leftover Sleepytime ends through the same steps as any end (own declaration, the writer with source system, the announcement) BEFORE the area registers; the existing relight event then lets the lighting hanger light by mode (Light First). A night trip is not caught: its area stays registered while the sleeper window runs. A sensor inside with no arrival story never gets here: the first sign of life sets High (D-PRN-305 (3))'
+    if:
+    - condition: template
+      value_template: '{{ qd_arrend }}'
+    then:
+    - alias: 'the own declaration first (ls a = the Concierge itself, system, at an arrival: E8 reads system but the ordinary Low watch runs, no watch after the wake)'
+      action: input_text.set_value
+      target:
+        entity_id: !input transition_story
+      data:
+        value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | combine({''lc'': '''', ''ls'': ''a''}) | to_json }}'
+    - alias: 'the writer: off, source system, via schedule'
+      action: !input sleepytime_writer
+      data:
+        area: '{{ area_key }}'
+        sleepytime_helper: '{{ sleepytime }}'
+        state: 'off'
+        source: system
+        via: schedule
+        requested_by: 'Concierge {{ area_key }}: arrival from outside at {{ now().strftime(''%H:%M'') }}'
+    - if:
+      - condition: template
+        value_template: '{{ is_state(sleepytime, ''on'') }}'
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input transition_story
+        data:
+          value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''in'', [''lc'', ''ls'']) | list) | to_json }}'
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'SLEEPYTIME END failed (rev 48.6): arrival from outside: the writer did not turn Sleepytime off; nothing is announced'
+          entity_id: '{{ occupancy_helper }}'
+      else:
+      - event: area_occupancy_concierge
+        event_data:
+          area: '{{ area_key }}'
+          kind: sleepytime_ended
+          source: system
+          via: schedule
+          end_kind: arrival
+      - alias: 'Light First by mode (D-PRN-258 rule 1): the existing relight event (L9 lights by mode when Sleepytime is off, it is dark and every area light is off)'
+        event: area_occupancy_concierge
+        event_data:
+          area: '{{ area_key }}'
+          kind: relight
+      - action: logbook.log
+        data:
+          name: '{{ log_name }}'
+          message: 'SLEEPYTIME END (rev 48.6, arrival rule, quiet read): an entry story from outside read ended in P, into an area that was unregistered with Sleepytime on (a night trip keeps the area registered): Sleepytime ends through the writer (source system, via schedule) before the area registers; relight sent (the lighting hanger lights by mode, Light First, D-PRN-258 rule 1)'
+          entity_id: '{{ occupancy_helper }}'
   - if:
     - condition: template
       value_template: '{{ qd_a }}'
@@ -4148,6 +4717,9 @@ actions:
         qd_lvl if qd_a else (''lowered to '' ~ qd_lvl if qd_qv else ''kept, raised to '' ~ qd_lvl ~ '' if lower'') }}; level
         now {{ states(confidence_select) }}{{ ''; Human entry is on: a registration or keep is at least Medium (rev 47.1, D-PRN-299)'' if ((qd_he or cp_he_on) and not qd_qv) else '''' }}'
       entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.6 (NS-258): after the arrival rule ended Sleepytime, the later steps of this run read it as it is now'
+  variables:
+    sleepy: '{{ is_state(sleepytime, ''on'') if qd_arrend else sleepy }}'
 - alias: 'N1 (rev 44) P DECIDES WHEN QUIET, part 3: (b) someone in P and P EMPTY on:
     P EMPTY off (the pause ends). A newcomer confirmed in P from beyond drops the
     held setting first (3.5: the newcomer gets lighting by mode); otherwise the held
