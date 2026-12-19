@@ -11,6 +11,8 @@ blueprint:
     calls no light, switch, satellite or display action: the lighting and satellite
     hangers read the board and its events.
 
+    Revision 48.7 (2026-12-18, card NS-258, design note 0.4): each alarm repeats or fires once, and a missed alarm is caught up after a restart. New inputs: Workday alarm repeats and Non-workday alarm repeats (an input_boolean each; empty counts as repeats on, so the alarm stays armed as in 48.6), Alarm record helper (an input_text, max 255 characters; empty = no catch-up) and Missed alarm startup wait (minutes, default 2). When an alarm''s time comes on a day that alarm applies to, its on helper is on and its repeats helper is set and off, the Concierge turns the alarm''s on helper off as the last step of that run, after the end decision (which still reads the alarm as on) and after the end actions, whether or not Sleepytime was on and whether or not anyone is in the area; a log line says so. On the wrong kind of day nothing happens and the alarm stays on. The Concierge''s own turn-off of the workday alarm reaches the alarm-off trigger and ends nothing. With the record helper set the Concierge keeps in it, as compact JSON, the time each alarm was armed (written when its on helper turns on) and the time it last went off (written when it goes off and at a catch-up), and a pending mark while a catch-up waits. At a Home Assistant start and at an automation reload today''s alarm (the workday alarm on a workday or with no Workday sensor, else the non-workday alarm) goes off at once, exactly as at its time (the 48.6 wake path: Sleepytime ends through the writer as a system end, the wake is announced, a single-use alarm turns off), when it is on, its time today has passed, it was armed before that time and it has not gone off since that time. An alarm that is on with no armed-at time (the first start after this install) is recorded and not caught up that once; yesterday''s alarm is never caught up; there is no lateness limit within the day. The catch-up first waits until the area''s Sleepytime lights (and the Workday sensor, if set) are available, up to Missed alarm startup wait. The wait is not inside a run: a pending mark in the record, a state trigger on the lights and a template trigger with its own for carry it, so no other event waits behind it (the mode is queued). The ha_start and reloaded runs are unchanged: the catch-up has its own start and reload triggers. A change of an armed alarm''s wake time counts as a new arming (it writes the armed-at time; two state triggers on the wake time helpers). Armed-at is the on helper''s or the wake time helper''s own change time. With the Workday sensor not yet available at a start, the wait covers either alarm and the alarm is chosen with the sensor''s settled value. The alarm''s own second counts as passed. With every new input left empty the area behaves as in 48.6. min_version is unchanged.
+
     Revision 48.6 (2026-12-17, card NS-258, D-PRN-332, D-PRN-341, D-PRN-346 to D-PRN-351):
     Sleepytime starts and ends from settings (the Sleepytime section). The two mode
     lists are renamed (Modes where turning the lights off starts Sleepytime, Modes
@@ -284,8 +286,9 @@ blueprint:
         wake_on:
           name: Workday alarm on
           description: 'The area''s own on/off helper (input_boolean) that arms the workday
-            alarm. It stays as set: a wake does not turn it off, only a person does.
-            Empty = no alarm.'
+            alarm. It stays as set: a wake does not turn it off, only a person does,
+            unless Workday alarm repeats is set and off (single use, rev 48.7): then the
+            Concierge turns it off when its time comes. Empty = no alarm.'
           default: []
           selector:
             entity:
@@ -307,7 +310,8 @@ blueprint:
         nonworkday_wake_on:
           name: Non-workday alarm on
           description: 'The area''s own on/off helper (input_boolean) that arms the
-            non-workday alarm. It stays as set. Empty = no alarm.'
+            non-workday alarm. It stays as set, unless Non-workday alarm repeats is set
+            and off (single use, rev 48.7). Empty = no alarm.'
           default: []
           selector:
             entity:
@@ -315,6 +319,55 @@ blueprint:
               - input_boolean
               multiple: false
               reorder: false
+        wake_repeats:
+          name: Workday alarm repeats
+          description: 'The area''s own on/off helper (input_boolean) for the workday alarm: on = the alarm stays armed and goes off on every matching day; off = single use, the
+            Concierge turns Workday alarm on off when the alarm''s time comes (on a day the workday alarm applies to, while the alarm is on), as the last step of that run, whether or
+            not Sleepytime was on and whether or not anyone is in the area. Empty = the same as on (the alarm stays armed). Changing it never fires or turns off an alarm by itself
+            (rev 48.7, NS-258).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        nonworkday_wake_repeats:
+          name: Non-workday alarm repeats
+          description: 'The same for the non-workday alarm: off = single use (Non-workday alarm on is turned off when its time comes on a non-workday), on or empty = the alarm
+            stays armed (rev 48.7, NS-258).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_boolean
+              multiple: false
+              reorder: false
+        alarm_record:
+          name: Alarm record helper
+          description: 'An input_text (max length 255) that keeps four times in compact JSON so that a missed alarm can be caught up after a Home Assistant restart: when each alarm
+            was armed (its on helper turned on, or its wake time changed while it is on) and when it last went off (its time on a matching day while it was on, and a catch-up), plus a pending mark while a catch-up waits.
+            It survives a restart. Empty = no catch-up (everything else works). Nothing else may write to it (rev 48.7, NS-258).'
+          default: []
+          selector:
+            entity:
+              domain:
+              - input_text
+              multiple: false
+              reorder: false
+        missed_alarm_wait_min:
+          name: Missed alarm startup wait
+          description: 'Minutes. Before a missed alarm is caught up at a Home Assistant start or an automation reload, the Concierge waits until the area''s Sleepytime lights (and the
+            Workday sensor, if one is set) are available, up to this long, then goes on. The wait is the trigger''s own for, never a delay inside a run. Only used with an Alarm
+            record helper (rev 48.7, NS-258).'
+          default: 2
+          selector:
+            number:
+              min: 0.0
+              max: 30.0
+              step: 1.0
+              unit_of_measurement: min
+              mode: box
         sleepytime_writer:
           name: Sleepytime writer script
           description: 'The one script that turns the Sleepytime helper on or off and
@@ -1488,6 +1541,10 @@ variables:
   wake_on_raw: !input wake_on
   nw_wake_time_raw: !input nonworkday_wake_time
   nw_wake_on_raw: !input nonworkday_wake_on
+  wake_rep_raw: !input wake_repeats
+  nw_wake_rep_raw: !input nonworkday_wake_repeats
+  rec_raw: !input alarm_record
+  cu_wait_min: !input missed_alarm_wait_min
   voice_log_entity: !input voice_log_entity
   m_sensors: !input m_sensors
   w_only_m: !input w_only_m
@@ -1563,6 +1620,9 @@ variables:
   wake_on_e: '{{ wake_on_raw if wake_on_raw is string else (wake_on_raw | first | default('''')) }}'
   nw_wake_time_e: '{{ nw_wake_time_raw if nw_wake_time_raw is string else (nw_wake_time_raw | first | default('''')) }}'
   nw_wake_on_e: '{{ nw_wake_on_raw if nw_wake_on_raw is string else (nw_wake_on_raw | first | default('''')) }}'
+  wake_rep_e: '{{ wake_rep_raw if wake_rep_raw is string else (wake_rep_raw | first | default('''')) }}'
+  nw_wake_rep_e: '{{ nw_wake_rep_raw if nw_wake_rep_raw is string else (nw_wake_rep_raw | first | default('''')) }}'
+  rec_e: '{{ rec_raw if rec_raw is string else (rec_raw | first | default('''')) }}'
   stepped_into_child: '{{ stepped_raw if stepped_raw is string else (stepped_raw |
     first | default('''')) }}'
   in_child_helper: '{{ in_child_raw if in_child_raw is string else (in_child_raw |
@@ -1582,6 +1642,8 @@ trigger_variables:
   wake_time_t: !input wake_time
   nw_wake_time_t: !input nonworkday_wake_time
   wake_on_t: !input wake_on
+  nw_wake_on_t: !input nonworkday_wake_on
+  rec_t: !input alarm_record
   schedule_t: !input sleepytime_schedule
 triggers:
 - trigger: state
@@ -1749,12 +1811,68 @@ triggers:
   to: 'off'
   id: alarm_off
   enabled: '{{ wake_on_t | length > 0 }}'
+- trigger: state
+  entity_id: !input wake_on
+  from: 'off'
+  to: 'on'
+  id: wake_armed
+  enabled: '{{ wake_on_t | length > 0 and rec_t | length > 0 }}'
+- trigger: state
+  entity_id: !input nonworkday_wake_on
+  from: 'off'
+  to: 'on'
+  id: nw_armed
+  enabled: '{{ nw_wake_on_t | length > 0 and rec_t | length > 0 }}'
+- trigger: state
+  entity_id: !input wake_time
+  not_from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+  id: wake_time_chg
+  enabled: '{{ wake_time_t | length > 0 and rec_t | length > 0 }}'
+- trigger: state
+  entity_id: !input nonworkday_wake_time
+  not_from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+  id: nw_time_chg
+  enabled: '{{ nw_wake_time_t | length > 0 and rec_t | length > 0 }}'
 - trigger: homeassistant
   event: start
   id: ha_start
 - trigger: event
   event_type: automation_reloaded
   id: reloaded
+- trigger: homeassistant
+  event: start
+  id: cu_start
+  enabled: '{{ rec_t | length > 0 }}'
+- trigger: event
+  event_type: automation_reloaded
+  id: cu_reload
+  enabled: '{{ rec_t | length > 0 }}'
+- trigger: state
+  entity_id: !input sleepytime_lights
+  from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+  id: cu_lights
+  enabled: '{{ rec_t | length > 0 }}'
+- trigger: template
+  value_template: '{% set r = states(rec_t) | from_json({}) %}{{ r is mapping and (r.get(''p'', 0) | int(0)) > 0 }}'
+  for:
+    minutes: !input missed_alarm_wait_min
+  id: cu_wait
+  enabled: '{{ rec_t | length > 0 }}'
 - trigger: state
   entity_id: !input occupancy_helper
   from: 'off'
@@ -1814,7 +1932,9 @@ triggers:
   to: 'off'
   id: flag_off
   enabled: '{{ child_mode_t == ''child'' }}'
-conditions: []
+conditions:
+- condition: template
+  value_template: '{% set r = states(rec_e) | from_json({}) if (trigger.id == ''cu_lights'' and rec_e | length > 0) else {} %}{{ trigger.id != ''cu_lights'' or (r is mapping and (r.get(''p'', 0) | int(0)) > 0) }}'
 actions:
 - alias: Derived settings (static)
   variables:
@@ -1857,6 +1977,130 @@ actions:
       entity_id: !input transition_story
     data:
       value: '{% set p = states(transition_story) | from_json({}) %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', n1_keys) | rejectattr(''0'', ''eq'', ''ck'') | list) | to_json }}'
+- alias: 'rev 48.7 (NS-258, design note 0.4) THE ALARM RECORD AND THE CATCH-UP GATE, before the run is read: what the record says about today''s alarm (the workday alarm on a workday or with no Workday sensor, else the non-workday alarm). An armed-at run writes the record and stops; a catch-up run (the start, the reload, the lights becoming available, the end of the wait) either goes on as the alarm''s own wake (ev_id below) or stops here. Nothing here runs a wait: the wait is the template trigger''s own for'
+  variables:
+    rc_is_start: '{{ trigger.id in [''cu_start'', ''cu_reload''] }}'
+    rc_is_cu: '{{ trigger.id in [''cu_start'', ''cu_reload'', ''cu_lights'', ''cu_wait''] }}'
+    rc_set: '{{ rec_e | length > 0 }}'
+    rc_now: '{{ now().timestamp() | int }}'
+    rc_rec: '{% set p = (states(rec_e) | from_json({})) if rec_e | length > 0 else {} %}{{ dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) }}'
+    rc_wd: '{{ workday_sensor | length == 0 or states(workday_sensor) != ''off'' }}'
+    rc_ws: '{{ workday_sensor | length > 0 }}'
+    rc_h: '{{ wake_time_e if rc_wd else nw_wake_time_e }}'
+    rc_oh: '{{ wake_on_e if rc_wd else nw_wake_on_e }}'
+    rc_hms: '{% set s = (states(rc_h) | string) if rc_h | length > 0 else '''' %}{{ s[-8:] if (s | length >= 8 and s[-3:-2] == '':'' and s[-6:-5] == '':'') else '''' }}'
+    rc_p: '{{ rc_rec.get(''p'', 0) | int(0) }}'
+    rc_chg: '{{ (trigger.to_state.last_changed.timestamp() | int) if (trigger.to_state is defined and trigger.to_state is not none) else rc_now }}'
+    rc_hms_w: '{% set s = (states(wake_time_e) | string) if wake_time_e | length > 0 else '''' %}{{ s[-8:] if (s | length >= 8 and s[-3:-2] == '':'' and s[-6:-5] == '':'') else '''' }}'
+    rc_hms_n: '{% set s = (states(nw_wake_time_e) | string) if nw_wake_time_e | length > 0 else '''' %}{{ s[-8:] if (s | length >= 8 and s[-3:-2] == '':'' and s[-6:-5] == '':'') else '''' }}'
+    rc_t_w: '{{ (now().replace(hour=(rc_hms_w[0:2] | int(0)), minute=(rc_hms_w[3:5] | int(0)), second=(rc_hms_w[6:8] | int(0)), microsecond=0).timestamp() | int) if rc_hms_w | length == 8 else 0 }}'
+    rc_t_n: '{{ (now().replace(hour=(rc_hms_n[0:2] | int(0)), minute=(rc_hms_n[3:5] | int(0)), second=(rc_hms_n[6:8] | int(0)), microsecond=0).timestamp() | int) if rc_hms_n | length == 8 else 0 }}'
+    rc_due_w: '{{ rc_set and wake_on_e | length > 0 and is_state(wake_on_e, ''on'') and rc_t_w > 0 and rc_now >= rc_t_w and (rc_rec.get(''aw'', 0) | int(0)) > 0 and (rc_rec.get(''aw'', 0) | int(0)) < rc_t_w and (rc_rec.get(''fw'', 0) | int(0)) < rc_t_w }}'
+    rc_due_n: '{{ rc_set and rc_ws and nw_wake_on_e | length > 0 and is_state(nw_wake_on_e, ''on'') and rc_t_n > 0 and rc_now >= rc_t_n and (rc_rec.get(''an'', 0) | int(0)) > 0 and (rc_rec.get(''an'', 0) | int(0)) < rc_t_n and (rc_rec.get(''fn'', 0) | int(0)) < rc_t_n }}'
+    rc_due: '{{ rc_due_w if rc_wd else rc_due_n }}'
+    rc_settled: '{{ not rc_ws or states(workday_sensor) in [''on'', ''off''] }}'
+    rc_pend_due: '{{ rc_due if rc_settled else (rc_due_w or rc_due_n) }}'
+    rc_first: '{{ rc_is_start and rc_set and ((wake_on_e | length > 0 and is_state(wake_on_e, ''on'') and (rc_rec.get(''aw'', 0) | int(0)) == 0) or (nw_wake_on_e | length > 0 and is_state(nw_wake_on_e, ''on'') and (rc_rec.get(''an'', 0) | int(0)) == 0)) }}'
+    rc_ready: '{% set ns = namespace(ok=true) %}{% for l in sleepytime_lights %}{% if states(l) in [''unavailable'', ''unknown''] %}{% set ns.ok = false %}{% endif %}{% endfor %}{% if workday_sensor | length > 0 and states(workday_sensor) not in [''on'', ''off''] %}{% set ns.ok = false %}{% endif %}{{ ns.ok }}'
+    rc_go: '{{ rc_is_cu and rc_due and ((rc_is_start and rc_ready) or (trigger.id == ''cu_lights'' and rc_p > 0 and rc_ready) or (trigger.id == ''cu_wait'' and rc_p > 0)) }}'
+    rc_txt: '{% set h = rc_hms[0:2] | int(0) %}{{ (''%d:%02d %s'' | format((h % 12) or 12, rc_hms[3:5] | int(0), ''AM'' if h < 12 else ''PM'')) if rc_hms | length == 8 else '''' }}'
+    rc_now_txt: '{{ ''%d:%02d %s'' | format((now().hour % 12) or 12, now().minute, ''AM'' if now().hour < 12 else ''PM'') }}'
+- alias: 'rev 48.7 armed-at: an alarm on helper turned on (off to on) writes the time into the record; these runs do nothing else'
+  if:
+  - condition: template
+    value_template: '{{ trigger.id in [''wake_armed'', ''nw_armed''] }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input alarm_record
+    data:
+      value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{{ d | combine({(''aw'' if trigger.id == ''wake_armed'' else ''an''): rc_chg}) | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'ALARM RECORD (rev 48.7): the {{ ''workday'' if trigger.id == ''wake_armed'' else ''non-workday'' }} alarm was armed at {{ rc_now_txt }}: recorded; nothing else happens'
+      entity_id: '{{ occupancy_helper }}'
+  - stop: 'the armed-at time is recorded; nothing else happens in this run'
+- alias: 'rev 48.7 r3 a change of an armed alarm''s wake time counts as a new arming (Dion 12-18): the wake time helper changed (its value, not an attribute) while that alarm''s on helper is on: the helper''s own change time goes into the record as armed-at; with the alarm off nothing is written. These runs do nothing else'
+  if:
+  - condition: template
+    value_template: '{{ trigger.id in [''wake_time_chg'', ''nw_time_chg''] }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state != trigger.to_state.state and ((trigger.id == ''wake_time_chg'' and wake_on_e | length > 0 and is_state(wake_on_e, ''on'')) or (trigger.id == ''nw_time_chg'' and nw_wake_on_e | length > 0 and is_state(nw_wake_on_e, ''on''))) }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input alarm_record
+      data:
+        value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{{ d | combine({(''aw'' if trigger.id == ''wake_time_chg'' else ''an''): rc_chg}) | to_json }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'ALARM RECORD (rev 48.7): the wake time of the armed {{ ''workday'' if trigger.id == ''wake_time_chg'' else ''non-workday'' }} alarm changed to {{ trigger.to_state.state }}: counts as a new arming, recorded; nothing else happens'
+        entity_id: '{{ occupancy_helper }}'
+  - stop: 'a wake time change is read; nothing else happens in this run'
+- alias: 'rev 48.7 first start after the install: an alarm that is on and has no armed-at time gets it now, and is not caught up that once'
+  if:
+  - condition: template
+    value_template: '{{ rc_first }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input alarm_record
+    data:
+      value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{% if wake_on_e | length > 0 and is_state(wake_on_e, ''on'') and not d.get(''aw'') %}{% set d = d | combine({''aw'': rc_now}) %}{% endif %}{% if nw_wake_on_e | length > 0 and is_state(nw_wake_on_e, ''on'') and not d.get(''an'') %}{% set d = d | combine({''an'': rc_now}) %}{% endif %}{{ d | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'ALARM RECORD (rev 48.7): an alarm is on and has no armed-at time (the first start after the install): recorded at {{ rc_now_txt }}; nothing is caught up this once'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.7 catch-up waits: today''s alarm is due but the Sleepytime lights (or the Workday sensor) are not available yet: a pending mark goes into the record, and the run ends (the lights becoming available, or the end of Missed alarm startup wait, carry on)'
+  if:
+  - condition: template
+    value_template: '{{ rc_is_start and not rc_ready and rc_pend_due }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ rc_p > 0 }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input alarm_record
+      data:
+        value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{{ dict(d.items() | rejectattr(''0'', ''eq'', ''p'') | list) | to_json }}'
+  - action: input_text.set_value
+    target:
+      entity_id: !input alarm_record
+    data:
+      value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{{ d | combine({''p'': rc_now}) | to_json }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'ALARM CATCH-UP WAITS (rev 48.7): {{ (''the '' ~ rc_txt ~ '' '' ~ (''workday'' if rc_wd else ''non-workday'')) if rc_settled else ''an'' }} alarm is due after a restart, but the Sleepytime lights or the Workday sensor are not available yet: waiting up to {{ cu_wait_min }} min'
+      entity_id: '{{ occupancy_helper }}'
+  - stop: 'the catch-up waits for the lights; nothing else happens in this run'
+- alias: 'rev 48.7 no catch-up now: a catch-up run that is not due (or whose lights are not all available yet while waiting) ends here; a pending mark that no longer stands is cleared'
+  if:
+  - condition: template
+    value_template: '{{ rc_is_cu and not rc_go }}'
+  then:
+  - if:
+    - condition: template
+      value_template: '{{ rc_p > 0 and not (trigger.id == ''cu_lights'' and rc_pend_due) }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: !input alarm_record
+      data:
+        value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{{ dict(d.items() | rejectattr(''0'', ''eq'', ''p'') | list) | to_json }}'
+    - action: logbook.log
+      data:
+        name: '{{ log_name }}'
+        message: 'ALARM CATCH-UP (rev 48.7): nothing is due any more: the pending mark is cleared'
+        entity_id: '{{ occupancy_helper }}'
+  - stop: 'no alarm is caught up in this run'
 - alias: 'rev 48 (D-PRN-315, S4) THE HOUSE AI UPGRADE: a presence command with via ai and source remote whose event context id or parent id matches one of this area''s own satellite voice context ids (the ones kept in the last action helper as vc, and the satellites'' current ones) was heard in this room: it is upgraded to LOCAL, and the exact phrase ''someone is here'' (kind medium) is High as human. Logged below. Without a match it stays remote'
   variables:
     cm_up: '{%- set ns = namespace(l=((states(last_action_helper) | from_json({})).get(''vc'', [])), hit=false) -%}{%- if trigger.id == ''cmd'' and (trigger.event.data.source | default('''') | string | lower) == ''remote'' and (trigger.event.data.via | default('''') | string | lower) == ''ai'' and (trigger.event.data.kind | default('''') | string | lower) in [''im_here'', ''medium'', ''human'', ''child_clear'', ''register''] -%}{%- for s in voice_sats -%}{%- if states[s] is not none -%}{%- set ns.l = ns.l + [states[s].context.id[-12:]] -%}{%- endif -%}{%- endfor -%}{%- for c in [trigger.event.context.id, trigger.event.context.parent_id] -%}{%- if c is not none and (c | string) | length > 11 and (c | string)[-12:] in ns.l -%}{%- set ns.hit = true -%}{%- endif -%}{%- endfor -%}{%- endif -%}{{ ns.hit }}'
@@ -1870,6 +2114,9 @@ actions:
     is the matching command, remote, via ui (D-PRN-312); any other writer is occ_undeclared'
   variables:
     ev_id: '{%- if trigger.id == ''cmd'' -%}{%- set k = trigger.event.data.kind | default('''') | string | lower -%}{%- set loc = (trigger.event.data.source | default('''') | string | lower) == ''local'' or cm_up -%}{%- set wit = (w_only_m if (has_sleepytime and is_state(sleepytime, ''on'')) else (m_sensors + w_only_m + child_x_all)) | select(''is_state'', ''on'') | list | count > 0 -%}{%- set names = {''im_here'': ''cmd_im_here'', ''medium'': ''cmd_medium'', ''human'': ''cmd_human'', ''child_clear'': ''cmd_child_clear'', ''register'': ''cmd_register''} -%}{%- if k == ''resume_auto'' -%}{{ ''cmd_resume'' if loc else ''cmd_resume_x'' }}{%- elif k == ''sleepytime'' -%}area_action{%- elif k == ''answered'' -%}answered{%- elif k == ''checkout'' -%}cmd_checkout{%- elif k == ''medium'' and cm_up -%}cmd_human{%- elif k in names -%}{{ names[k] if (loc or wit) else ''cmd_weak'' }}{%- else -%}cmd_unknown{%- endif -%}{%- elif trigger.id == ''sl_inner'' -%}{{ ''sl_dup'' if trigger.entity_id in sleepytime_lights else ''sl_change'' }}{%- elif trigger.id in [''occ_on'', ''occ_off''] -%}{%- if trigger.to_state is not none and trigger.to_state.context.user_id is not none and trigger.to_state.context.parent_id is none -%}{%- if trigger.id == ''occ_off'' -%}cmd_checkout{%- else -%}{{ ''cmd_register'' if (w_only_m if (has_sleepytime and is_state(sleepytime, ''on'')) else (m_sensors + w_only_m + child_x_all)) | select(''is_state'', ''on'') | list | count > 0 else ''cmd_weak'' }}{%- endif -%}{%- else -%}occ_undeclared{%- endif -%}{%- else -%}{{ trigger.id }}{%- endif -%}'
+- alias: 'rev 48.7 a catch-up that goes on IS the alarm''s own wake: this run is read as the wake_at (or wake_at_nw) run, so the 48.6 wake path below (the end decision, the writer, the announcement, the single-use turn-off) is the one path'
+  variables:
+    ev_id: '{{ (''wake_at'' if rc_wd else ''wake_at_nw'') if rc_go else ev_id }}'
 - variables:
     cm_on: '{{ trigger.id in [''cmd'', ''occ_on'', ''occ_off''] }}'
     cm_kind: '{%- if trigger.id == ''cmd'' -%}{{ trigger.event.data.kind | default('''') | string | lower }}{%- elif trigger.id == ''occ_on'' -%}register{%- elif trigger.id == ''occ_off'' -%}checkout{%- endif -%}'
@@ -2880,7 +3127,13 @@ actions:
     ss_end_wait: '{{ ev_id == ''mode_change'' and ss_kind_end and ss_ap_end and ss_al_ahead }}'
     ss_end_go: '{{ ss_kind_end and ss_ap_end and not ss_end_wait }}'
     ss_end_why: '{% if ev_id == ''alarm_off'' %}{{ ''Sleepytime is already off'' if (ss_ap_end and not sleepy) else '''' }}{% elif ev_id == ''mode_change'' and ss_ws and not ss_today_wd %}today is a non-workday (with a Workday sensor set a mode end counts on workdays only){% elif ss_end_wait %}today''s alarm is on and its time ({{ ss_al_hms }}) is still to come: the alarm ends Sleepytime{% elif ev_id == ''wake_at'' and not ss_today_wd %}today is a non-workday: the workday alarm does not apply{% elif ev_id == ''wake_at_nw'' and not (ss_ws and not ss_today_wd) %}today is not a non-workday (or no Workday sensor is set): the non-workday alarm does not apply{% elif ev_id in [''wake_at'', ''wake_at_nw''] and not ss_ap_end %}the alarm is off{% elif not has_sleepytime %}there is no Sleepytime helper{% elif not sleepy %}Sleepytime is already off{% endif %}'
-    ss_by: 'Concierge {{ area_key }}: {{ ss_start_text if ss_kind_start else (ss_end_kind ~ '' at '' ~ now().strftime(''%H:%M'')) }}'
+    ss_by: 'Concierge {{ area_key }}: {{ ss_start_text if ss_kind_start else (ss_end_kind ~ '' at '' ~ now().strftime(''%H:%M'')) }}{{ '' (caught up after a restart)'' if rc_go else '''' }}'
+- alias: 'rev 48.7 (NS-258, design note 0.4) the alarm that goes off: read now, BEFORE the end, so the end decision above and below still reads the alarm as on. ss_fire = this is the alarm''s time on a day it applies to (the same day rule as the end) and its on helper is on; ss_su = single use: its repeats helper is set and off (empty or on = repeats on, the alarm stays armed). Both are acted on in the LAST steps of this run'
+  variables:
+    ss_fire: '{{ (ev_id == ''wake_at'' and ss_today_wd and wake_on_e | length > 0 and is_state(wake_on_e, ''on'')) or (ev_id == ''wake_at_nw'' and ss_ws and not ss_today_wd and nw_wake_on_e | length > 0 and is_state(nw_wake_on_e, ''on'')) }}'
+    ss_su_rep: '{{ wake_rep_e if ev_id == ''wake_at'' else nw_wake_rep_e }}'
+    ss_su_ent: '{{ wake_on_e if ev_id == ''wake_at'' else nw_wake_on_e }}'
+    ss_su: '{{ ss_fire and ss_su_rep | length > 0 and is_state(ss_su_rep, ''off'') }}'
 - alias: 'rev 48.6 (NS-258, r3) a mode end that WAITS for an armed alarm is recorded: mw = 1 in the story, until Sleepytime changes (on or off, by anyone) or the waited end is carried out. Only an end that really waited may happen later, at the alarm turned off or at the alarm time while it is off; a Sleepytime turned on after the mode began (a nap) has no such record'
   if:
   - condition: template
@@ -2940,7 +3193,7 @@ actions:
           name: '{{ log_name }}'
           message: 'SLEEPYTIME START ignored (rev 48.6): {{ ss_start_text }}, but it does not apply: {{ ''no Workday sensor is set'' if (ev_id in [''start_at_nw'', ''start_at_nw_h''] and not ss_ws) else (''the next morning is a workday'' if ev_id in [''start_at_nw'', ''start_at_nw_h''] else ''the next morning is not a workday'') }}'
           entity_id: '{{ occupancy_helper }}'
-- alias: 'rev 48.6 (NS-258, D-PRN-332, D-PRN-346) SLEEPYTIME END (any kind: a mode that ends it, the wake time of today''s alarm while that alarm is on, a schedule block end). The only condition is that Sleepytime is on, even when the area reads empty. In order: the Concierge''s own declaration (system) goes into its own story FIRST, so E8 reads system whatever order the helper change and the writer''s event arrive in; the writer turns Sleepytime off (source system, via schedule, requested_by naming the kind and the time); sleepytime_ended is announced (source system, via schedule, with the end kind); E8 then applies the watch after the wake as recorded. The alarm helper is never touched'
+- alias: 'rev 48.6 (NS-258, D-PRN-332, D-PRN-346) SLEEPYTIME END (any kind: a mode that ends it, the wake time of today''s alarm while that alarm is on, a schedule block end). The only condition is that Sleepytime is on, even when the area reads empty. In order: the Concierge''s own declaration (system) goes into its own story FIRST, so E8 reads system whatever order the helper change and the writer''s event arrive in; the writer turns Sleepytime off (source system, via schedule, requested_by naming the kind and the time); sleepytime_ended is announced (source system, via schedule, with the end kind); E8 then applies the watch after the wake as recorded. The alarm helper is not touched here: a single-use alarm is turned off by the last steps of the run (rev 48.7)'
   if:
   - condition: template
     value_template: '{{ ss_end_go and has_sleepytime and sleepy }}'
@@ -2987,7 +3240,7 @@ actions:
     - action: logbook.log
       data:
         name: '{{ log_name }}'
-        message: 'SLEEPYTIME END (rev 48.6): {{ ss_end_kind }}{{ '' (the area reads empty: it ends anyway)'' if not registered else '''' }}; own declaration recorded, written through the writer (source system, via schedule), announced as sleepytime_ended; E8 applies the watch after the wake as recorded{{ ''; the alarm helper stays as set'' if ev_id in [''wake_at'', ''wake_at_nw'', ''alarm_off''] else '''' }}'
+        message: 'SLEEPYTIME END (rev 48.6): {{ ss_end_kind }}{{ '' (the area reads empty: it ends anyway)'' if not registered else '''' }}; own declaration recorded, written through the writer (source system, via schedule), announced as sleepytime_ended; E8 applies the watch after the wake as recorded{{ ''; the alarm helper stays as set'' if (ev_id in [''wake_at'', ''wake_at_nw'', ''alarm_off''] and not ss_su) else '''' }}'
         entity_id: '{{ occupancy_helper }}'
   else:
   - if:
@@ -2999,6 +3252,26 @@ actions:
         name: '{{ log_name }}'
         message: 'SLEEPYTIME END skipped (rev 48.6): {{ ss_end_kind }}: {{ ss_end_why }}'
         entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.7 a catch-up is named in the log (whether or not Sleepytime was on: a single-use alarm turns off at the end of this run anyway)'
+  if:
+  - condition: template
+    value_template: '{{ rc_go }}'
+  then:
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'ALARM CAUGHT UP (rev 48.7): caught up the {{ rc_txt }} {{ ''workday'' if rc_wd else ''non-workday'' }} alarm at {{ rc_now_txt }} after a restart ({{ trigger.id }}); it goes off exactly as at its time'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.7 (design note 0.4, case 27) the alarm_off run that ends nothing says so: the Concierge''s own single-use turn-off reaches this trigger (the alarm''s time is no longer still to come) and does nothing; only a log line. Written only when Workday alarm repeats is set'
+  if:
+  - condition: template
+    value_template: '{{ ev_id == ''alarm_off'' and not ss_ap_end and wake_rep_e | length > 0 }}'
+  then:
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'ALARM OFF (rev 48.7): the workday alarm is off{{ '' after its time: this is also what a single-use turn-off by the Concierge looks like here'' if not (ss_al_hms | length == 8 and now().strftime(''%H:%M:%S'') < ss_al_hms) else '' before its time'' }}; no waiting mode end is owed: nothing happens in this run'
+      entity_id: '{{ occupancy_helper }}'
 - alias: 'rev 48.6 (NS-258): after a start or an end by a setting, the later steps of this run read Sleepytime as it is now (a variable set inside the branches above does not reach here)'
   variables:
     sleepy: '{{ is_state(sleepytime, ''on'') if (ss_kind_start or ss_kind_end) else sleepy }}'
@@ -5311,3 +5584,26 @@ actions:
       name: '{{ log_name }}'
       message: 'D-PRN-298 (rev 47.1): the re-check mark{{ '' of P'' if rk_rc else '''' }}{{ '' of the child'' if rk_rd else '''' }} (r) is spent (a watch was started, refreshed or stopped{{ '', or In the child is off'' if rk_rd and not wt_flag else '''' }})'
       entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.7 (NS-258, design note 0.4) SINGLE USE, the last step of the run: the alarm went off (its time on a day it applies to, while it was on) and its repeats helper is set and off: the Concierge turns that alarm''s on helper off, after the end decision and the end actions, whether or not Sleepytime was on and whether or not anyone is in the area. The turn-off reaches the alarm_off trigger (workday alarm), which does nothing: the alarm''s time is no longer still to come'
+  if:
+  - condition: template
+    value_template: '{{ ss_su }}'
+  then:
+  - action: input_boolean.turn_off
+    target:
+      entity_id: '{{ ss_su_ent }}'
+  - action: logbook.log
+    data:
+      name: '{{ log_name }}'
+      message: 'ALARM SINGLE USE (rev 48.7): the {{ ''workday'' if ev_id == ''wake_at'' else ''non-workday'' }} alarm went off and its repeats is off: the alarm is turned off (it stays off until a person turns it on)'
+      entity_id: '{{ occupancy_helper }}'
+- alias: 'rev 48.7 last fired: the alarm went off (its time on a matching day while it was on, or a catch-up): its time goes into the record (and a pending mark is cleared), after the turn-off above so that a run cut short never leaves a single-use alarm on with a record that says it went off'
+  if:
+  - condition: template
+    value_template: '{{ rc_set and (ss_fire or rc_go) }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: !input alarm_record
+    data:
+      value: '{% set p = states(rec_e) | from_json({}) %}{% set d = dict((p if p is mapping else {}).items() | selectattr(''0'', ''in'', [''aw'', ''an'', ''fw'', ''fn'', ''p'']) | list) %}{{ dict(d.items() | rejectattr(''0'', ''eq'', ''p'') | list) | combine({(''fw'' if ev_id == ''wake_at'' else ''fn''): rc_now}) | to_json }}'
